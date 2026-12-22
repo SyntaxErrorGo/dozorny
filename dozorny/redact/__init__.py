@@ -1,14 +1,20 @@
 """Маскирование секретов и персональных данных перед отправкой в модель."""
+
 from __future__ import annotations
 
 import re
 
-RULES: list[tuple[str, re.Pattern, str]] = [
+from ..core.models import Redacted
+
+RULES: list[tuple[str, re.Pattern[str], str]] = [
     ("jwt", re.compile(r"\beyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{8,}\b"), "<JWT>"),
     ("bearer", re.compile(r"(?i)\b(bearer|basic)\s+[\w.~+/=-]{8,}"), r"\1 <TOKEN>"),
     (
         "kv_secret",
-        re.compile(r"(?i)\b(pass(?:word|wd)?|secret|token|api[_-]?key|access[_-]?key|authorization)(\"?\s*[=:]\s*\"?)([^\s\"',;&]+)"),
+        re.compile(
+            r"(?i)\b(pass(?:word|wd)?|secret|token|api[_-]?key|access[_-]?key|authorization)"
+            r"(\"?\s*[=:]\s*\"?)([^\s\"',;&]+)"
+        ),
         r"\1\2<SECRET>",
     ),
     ("url_creds", re.compile(r"(\w+://[^/\s:@]+):([^@\s/]+)@"), r"\1:<SECRET>@"),
@@ -19,10 +25,9 @@ RULES: list[tuple[str, re.Pattern, str]] = [
 ]
 
 
-def redact(text: str) -> tuple[str, int]:
-    """Возвращает текст с масками и число замен."""
+def redact(text: str) -> Redacted:
     total = 0
     for _name, pattern, repl in RULES:
         text, n = pattern.subn(repl, text)
         total += n
-    return text, total
+    return Redacted(text=text, masked=total)

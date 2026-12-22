@@ -1,26 +1,73 @@
+"""Конфиг: один YAML, проверяется по схеме при старте. Секреты только через переменные окружения."""
+
 from __future__ import annotations
 
 import os
 from pathlib import Path
+from typing import Any, Literal
 
 import yaml
-
-DEFAULTS = {
-    "llm": {"base_url": "http://localhost:11434/v1", "model": "qwen2.5:3b", "api_key_env": "LLM_API_KEY", "timeout_s": 600},
-    "window": {"before_min": 15, "after_min": 2},
-    "cooldown_min": 10,
-    "sources": [],
-    "notify": {"telegram": {"token_env": "TELEGRAM_TOKEN", "chat_id_env": "TELEGRAM_CHAT_ID"}, "reports_dir": "reports"},
-}
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 
-def load(path: str | None = None) -> dict:
+class ConfigError(Exception):
+    """Ошибка в конфиге с понятным человеку текстом."""
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid")  # опечатка в имени поля это ошибка, а не тихий пропуск
+
+
+class LLM(_Strict):
+    base_url: str
+    model: str
+    api_key_env: str = "LLM_API_KEY"
+    timeout_s: float = Field(default=600, gt=0)
+
+
+class Window(_Strict):
+    before_min: float = Field(default=15, gt=0)
+    after_min: float = Field(default=2, ge=0)
+
+
+class Telegram(_Strict):
+    token_env: str = "TELEGRAM_TOKEN"
+    chat_id_env: str = "TELEGRAM_CHAT_ID"
+
+
+class Notify(_Strict):
+    reports_dir: str | None = "reports"
+    telegram: Telegram = Telegram()
+
+
+class Config(_Strict):
+    version: Literal[1] = 1
+    llm: LLM
+    window: Window = Window()
+    cooldown_min: float = Field(default=10, ge=0)
+    sources: list[dict[str, Any]] = Field(min_length=1)
+    notify: Notify = Notify()
+
+
+def explain(exc: ValidationError, prefix: str = "") -> str:
+    lines = []
+    for err in exc.errors():
+        where = ".".join(str(p) for p in err["loc"])
+        lines.append(f"  {prefix}{where}: {err['msg']}")
+    return "\n".join(lines)
+
+
+def load(path: str | None = None) -> Config:
     path = path or os.environ.get("DOZORNY_CONFIG", "config.yaml")
-    data = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
-    cfg = {}
-    for key, default in DEFAULTS.items():
-        value = data.get(key, default)
-        if isinstance(default, dict):
-            value = {**default, **(value or {})}
-        cfg[key] = value
-    return cfg
+    try:
+        data = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+    except FileNotFoundError:
+        raise ConfigError(f"файл конфига не найден: {path}") from None
+    except yaml.YAMLError as exc:
+        raise ConfigError(f"{path}: это не YAML: {exc}") from None
+    if not isinstance(data, dict):
+        raise ConfigError(f"{path}: на верхнем уровне должен быть словарь")
+    try:
+        return Config.model_validate(data)
+    except ValidationError as exc:
+        raise ConfigError(f"{path}: ошибки в конфиге:\n{explain(exc)}") from None

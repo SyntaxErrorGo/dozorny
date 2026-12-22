@@ -51,7 +51,7 @@ services:
     volumes: ["ollama:/root/.ollama"]
 
   dozorny:
-    build: ..
+    build: {context: .., target: runtime}
     environment:
       DOZORNY_CONFIG: /app/config.yaml
       TELEGRAM_TOKEN: ${TELEGRAM_TOKEN:-}

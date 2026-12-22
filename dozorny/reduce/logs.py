@@ -4,6 +4,7 @@
 когда первый и последний раз, один живой пример. Это главный способ
 уместить логи в контекст маленькой модели.
 """
+
 from __future__ import annotations
 
 import re
@@ -62,8 +63,8 @@ def rank(clusters: list[Cluster], start: datetime, end: datetime, top: int = 15)
     """Сначала ошибки, потом то, что появилось недавно, потом по частоте."""
     late = start + (end - start) * 0.5
 
-    def key(c: Cluster):
-        return (not c.bad, not (c.first >= late), -c.count)
+    def key(c: Cluster) -> tuple[bool, bool, int]:
+        return (not c.bad, c.first < late, -c.count)
 
     return sorted(clusters, key=key)[:top]
 

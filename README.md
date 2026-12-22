@@ -54,8 +54,9 @@ docker compose exec ollama ollama pull qwen2.5:3b
 ## Подключение к своей системе
 
 1. Скопируй `config.example.yaml` в `config.yaml`, впиши адреса Prometheus и OpenSearch, запросы и адрес модели.
-2. Запусти контейнер с этим конфигом (`DOZORNY_CONFIG=/app/config.yaml`).
-3. Добавь в Alertmanager получателя:
+2. Проверь конфиг: `dozorny check-config`. Опечатка в имени поля это ошибка с путём до этого поля.
+3. Запусти контейнер с этим конфигом (`DOZORNY_CONFIG=/app/config.yaml`).
+4. Добавь в Alertmanager получателя:
 
 ```yaml
 receivers:
@@ -71,19 +72,29 @@ receivers:
 
 ## Свой источник
 
-Класс с полем `name` и методом `async collect(alert, start, end) -> list[Evidence]`, вписанный в `REGISTRY` в `dozorny/sources/__init__.py`. Источник должен вернуть уже сжатый текст, а не сырые данные.
+Один файл в `dozorny/adapters/collect/`: класс настроек и класс с полем `name` и методом `async collect(alert, start, end) -> list[Evidence]`. Плюс строка в `REGISTRY` в том же каталоге. Источник возвращает уже сжатый текст, а не сырые данные.
 
-## Тесты
+Как устроен проект целиком и каких правил он держится, написано в [ARCHITECTURE.md](ARCHITECTURE.md).
+
+## Разработка
+
+Все проверки запускаются в Docker, на машину ничего ставить не надо:
 
 ```bash
-cd stand && docker compose run --rm --no-deps dozorny pytest -q
+make check
 ```
+
+Это линтер, проверка типов, проверка правила «ядро не знает про адаптеры» и тесты. То же самое выполняет CI на каждый коммит.
 
 ## Что дальше
 
 - Источники: Graylog API, Zabbix (вход и история), Loki, трейсы Langfuse.
 - Больше сценариев поломок и подсчёт, в скольких из них названа верная причина.
 - Helm-чарт и образ в ghcr.
+
+## Лицензия
+
+Apache-2.0, текст в файле [LICENSE](LICENSE).
 
 ## Ограничения
 

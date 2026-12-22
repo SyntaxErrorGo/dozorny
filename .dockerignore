@@ -1,4 +1,7 @@
-reports
+reports/*.md
 stand
 .git
 **/__pycache__
+docs
+.github
+Makefile

@@ -2,21 +2,65 @@
 name = "dozorny"
 version = "0.1.0"
 description = "Диагност алертов: собирает метрики и логи вокруг алерта и пишет разбор через локальную LLM"
+readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
 dependencies = [
   "fastapi>=0.115",
   "uvicorn>=0.30",
   "httpx>=0.27",
+  "pydantic>=2.7",
   "pyyaml>=6",
   "prometheus-client>=0.20",
 ]
+
 [project.optional-dependencies]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "ruff>=0.8", "mypy>=1.13", "import-linter>=2.1", "types-PyYAML"]
+
+[project.scripts]
+dozorny = "dozorny.cli:main"
+
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
+
 [tool.setuptools.packages.find]
 include = ["dozorny*"]
+
+[tool.setuptools.package-data]
+dozorny = ["prompts/*.md"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["tests"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+extend-exclude = ["docs", "stand"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]
+# RUF001-003 ругаются на кириллицу в строках и комментариях
+ignore = ["RUF001", "RUF002", "RUF003"]
+
+[tool.mypy]
+packages = ["dozorny"]
+strict = true
+plugins = ["pydantic.mypy"]
+
+# Правило 6 из ARCHITECTURE.md: ядро не знает про адаптеры.
+[tool.importlinter]
+root_package = "dozorny"
+
+[[tool.importlinter.contracts]]
+name = "Ядро не импортирует адаптеры, API и сборку"
+type = "forbidden"
+source_modules = ["dozorny.core", "dozorny.reduce", "dozorny.redact", "dozorny.ports"]
+forbidden_modules = ["dozorny.adapters", "dozorny.api", "dozorny.wiring", "dozorny.cli", "dozorny.config"]
+
+[[tool.importlinter.contracts]]
+name = "Адаптеры не зависят друг от друга и от API"
+type = "forbidden"
+source_modules = ["dozorny.adapters"]
+forbidden_modules = ["dozorny.api", "dozorny.wiring", "dozorny.cli", "dozorny.config"]

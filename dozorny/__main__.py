@@ -1,5 +1,5 @@
-import uvicorn
+import sys
 
-from .app import create_app
+from .cli import main
 
-uvicorn.run(create_app(), host="0.0.0.0", port=8080, log_config=None)
+sys.exit(main())

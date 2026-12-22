@@ -1,87 +1,62 @@
 import asyncio
-import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime, timedelta
 
-from fastapi.testclient import TestClient
+from conftest import BrokenCollector, BrokenNotifier, FakeCollector, FakeReasoner, MemoryNotifier
 
-from dozorny.app import create_app
-from dozorny.llm import Answer
-from dozorny.models import Alert, Evidence
-from dozorny.pipeline import investigate
+from dozorny.core.models import Alert
+from dozorny.core.pipeline import investigate, window_for
+from dozorny.core.policy import Cooldown
 
 
-class FakeSource:
-    name = "fake"
-
-    async def collect(self, alert, start, end):
-        return [Evidence("fake", "Логи", "x3 db error password=supersecret refused", {"lines": 3})]
+def run(alert, window, collectors, reasoner, notifiers):
+    return asyncio.run(investigate(alert, collectors=collectors, reasoner=reasoner, notifiers=notifiers, **window))
 
 
-class BrokenSource:
-    name = "broken"
-
-    async def collect(self, alert, start, end):
-        raise ConnectionError("no route")
-
-
-class FakeLLM:
-    model = "fake-model"
-
-    def __init__(self, fail=False):
-        self.fail = fail
-        self.prompts = []
-
-    async def ask(self, prompt):
-        self.prompts.append(prompt)
-        if self.fail:
-            raise TimeoutError("model is down")
-        return Answer("Вероятная причина: база недоступна.", 100, 20)
-
-
-def cfg(tmp_path):
-    return {"window": {"before_min": 10, "after_min": 2}, "cooldown_min": 10, "notify": {"reports_dir": str(tmp_path)}}
-
-
-def alert():
-    return Alert("ShopHighErrorRate", "firing", {"alertname": "ShopHighErrorRate", "job": "shop"}, {}, datetime.now(timezone.utc), "fp1")
-
-
-def test_secret_never_reaches_the_model(tmp_path):
-    llm = FakeLLM()
-    report = asyncio.run(investigate(alert(), [FakeSource()], llm, cfg(tmp_path)))
-    assert "supersecret" not in llm.prompts[0]
+def test_secret_never_reaches_the_model(alert, window):
+    reasoner, out = FakeReasoner(), MemoryNotifier()
+    report = run(alert, window, [FakeCollector()], reasoner, [out])
+    assert "supersecret" not in reasoner.prompts[0].text
     assert "база недоступна" in report
-    assert len(list(tmp_path.glob("*.md"))) == 1
+    assert out.sent == [("ShopHighErrorRate", report)]
 
 
-def test_one_broken_source_does_not_stop_the_investigation(tmp_path):
-    llm = FakeLLM()
-    asyncio.run(investigate(alert(), [BrokenSource(), FakeSource()], llm, cfg(tmp_path)))
-    assert "недоступен" in llm.prompts[0] and "db error" in llm.prompts[0]
+def test_one_broken_source_does_not_stop_the_investigation(alert, window):
+    reasoner = FakeReasoner()
+    run(alert, window, [BrokenCollector(), FakeCollector()], reasoner, [MemoryNotifier()])
+    assert "недоступен" in reasoner.prompts[0].text and "db error" in reasoner.prompts[0].text
 
 
-def test_when_model_is_down_report_carries_raw_evidence(tmp_path):
-    report = asyncio.run(investigate(alert(), [FakeSource()], FakeLLM(fail=True), cfg(tmp_path)))
+def test_when_model_is_down_report_carries_raw_evidence(alert, window):
+    report = run(alert, window, [FakeCollector()], FakeReasoner(fail=True), [MemoryNotifier()])
     assert "Модель не ответила" in report and "db error" in report and "supersecret" not in report
 
 
-def test_when_all_sources_fail_model_is_not_called(tmp_path):
-    llm = FakeLLM()
-    report = asyncio.run(investigate(alert(), [BrokenSource()], llm, cfg(tmp_path)))
-    assert llm.prompts == [] and "Ни один источник не ответил" in report
+def test_when_all_sources_fail_model_is_not_called(alert, window):
+    reasoner = FakeReasoner()
+    report = run(alert, window, [BrokenCollector()], reasoner, [MemoryNotifier()])
+    assert reasoner.prompts == [] and "Ни один источник не ответил" in report
 
 
-def test_webhook_accepts_firing_once_and_skips_resolved(tmp_path):
-    llm = FakeLLM()
-    one = {"status": "firing", "labels": {"alertname": "A", "job": "shop"}, "startsAt": "2026-01-01T12:00:00Z", "fingerprint": "f"}
-    with TestClient(create_app(cfg(tmp_path), [FakeSource()], llm)) as client:
-        assert client.post("/webhook/alertmanager", json={"alerts": [one]}).json() == {"accepted": 1}
-        assert client.post("/webhook/alertmanager", json={"alerts": [one]}).json() == {"accepted": 0}
-        assert client.post("/webhook/alertmanager", json={"alerts": [{**one, "status": "resolved", "fingerprint": "g"}]}).json() == {"accepted": 0}
-        for _ in range(50):
-            if llm.prompts:
-                break
-            time.sleep(0.05)
-        assert client.get("/healthz").json()["model"] == "fake-model"
-        assert "dozorny_webhook_alerts_total" in client.get("/metrics").text
-    assert len(llm.prompts) == 1
+def test_one_broken_channel_does_not_block_the_others(alert, window):
+    out = MemoryNotifier()
+    run(alert, window, [FakeCollector()], FakeReasoner(), [BrokenNotifier(), out])
+    assert len(out.sent) == 1
+
+
+def test_window_never_ends_in_the_future(alert):
+    now = datetime(2026, 1, 1, 12, 0, 30, tzinfo=UTC)
+    fired = Alert("A", "firing", {}, {}, datetime(2026, 1, 1, 12, 0, tzinfo=UTC), "f")
+    start, end = window_for(fired, timedelta(minutes=10), timedelta(minutes=2), now=now)
+    assert start == datetime(2026, 1, 1, 11, 50, tzinfo=UTC) and end == now
+
+
+def test_cooldown_skips_repeats_until_time_passes(alert):
+    clock = [0.0]
+    cooldown = Cooldown(minutes=10, clock=lambda: clock[0])
+    assert cooldown.decide(alert) == "accepted"
+    clock[0] = 599
+    assert cooldown.decide(alert) == "cooldown"
+    clock[0] = 601
+    assert cooldown.decide(alert) == "accepted"
+    resolved = Alert(alert.name, "resolved", alert.labels, {}, alert.starts_at, "other")
+    assert cooldown.decide(resolved) == "resolved"

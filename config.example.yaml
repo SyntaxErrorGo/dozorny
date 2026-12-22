@@ -1,3 +1,4 @@
+version: 1
 # Любой сервер с OpenAI-совместимым API: Ollama, vLLM, llama.cpp, шлюз к YandexGPT.
 llm:
   base_url: http://localhost:11434/v1
