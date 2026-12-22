@@ -1,0 +1,66 @@
+name: dozorny-stand
+services:
+  db:
+    image: postgres:17-alpine
+    environment: {POSTGRES_USER: shop, POSTGRES_PASSWORD: shop, POSTGRES_DB: shop}
+    volumes: ["./init.sql:/docker-entrypoint-initdb.d/init.sql:ro"]
+    healthcheck: {test: ["CMD", "pg_isready", "-U", "shop"], interval: 3s, retries: 20}
+
+  shop:
+    build: ./shop
+    environment: {DATABASE_URL: "postgresql://shop:shop@db:5432/shop"}
+    volumes: ["logs:/logs"]
+    depends_on: {db: {condition: service_healthy}}
+
+  loadgen:
+    build: ./shop
+    command: ["python", "loadgen.py"]
+    depends_on: [shop]
+
+  opensearch:
+    image: opensearchproject/opensearch:2.19.1
+    environment:
+      discovery.type: single-node
+      DISABLE_SECURITY_PLUGIN: "true"
+      DISABLE_INSTALL_DEMO_CONFIG: "true"
+      OPENSEARCH_JAVA_OPTS: "-Xms512m -Xmx512m"
+    ports: ["127.0.0.1:19200:9200"]
+
+  fluent-bit:
+    image: fluent/fluent-bit:3.2
+    volumes:
+      - "logs:/logs:ro"
+      - "./fluent-bit.conf:/fluent-bit/etc/fluent-bit.conf:ro"
+      - "./parsers-shop.conf:/fluent-bit/etc/parsers-shop.conf:ro"
+    depends_on: [opensearch]
+
+  prometheus:
+    image: prom/prometheus:v3.1.0
+    volumes:
+      - "./prometheus.yml:/etc/prometheus/prometheus.yml:ro"
+      - "./rules.yml:/etc/prometheus/rules.yml:ro"
+    ports: ["127.0.0.1:19090:9090"]
+
+  alertmanager:
+    image: prom/alertmanager:v0.28.0
+    volumes: ["./alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro"]
+
+  ollama:
+    image: ollama/ollama
+    environment: {OLLAMA_CONTEXT_LENGTH: "8192", OLLAMA_KEEP_ALIVE: "30m"}
+    volumes: ["ollama:/root/.ollama"]
+
+  dozorny:
+    build: ..
+    environment:
+      DOZORNY_CONFIG: /app/config.yaml
+      TELEGRAM_TOKEN: ${TELEGRAM_TOKEN:-}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+    volumes:
+      - "./config.yaml:/app/config.yaml:ro"
+      - "../reports:/app/reports"
+    ports: ["127.0.0.1:18080:8080"]
+
+volumes:
+  logs:
+  ollama:

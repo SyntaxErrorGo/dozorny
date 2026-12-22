@@ -1,0 +1,29 @@
+llm:
+  base_url: http://ollama:11434/v1
+  model: qwen2.5:3b
+  timeout_s: 600
+window:
+  before_min: 10
+  after_min: 2
+cooldown_min: 5
+sources:
+  - type: prometheus
+    url: http://prometheus:9090
+    queries:
+      - name: Доля ошибок 5xx
+        expr: 'sum(rate(http_requests_total{job="$job",status=~"5.."}[1m])) / sum(rate(http_requests_total{job="$job"}[1m]))'
+      - name: Запросов в секунду
+        expr: 'sum(rate(http_requests_total{job="$job"}[1m]))'
+      - name: Время ответа p95, секунды
+        expr: 'histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{job="$job"}[1m])))'
+      - name: Сервис отвечает Prometheus (1 да, 0 нет)
+        expr: 'up{job="$job"}'
+  - type: opensearch
+    url: http://opensearch:9200
+    index: "logs-*"
+    time_field: "@timestamp"
+    message_field: msg
+    level_field: level
+    filter: 'service:"$job"'
+notify:
+  reports_dir: /app/reports

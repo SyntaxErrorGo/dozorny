@@ -1,0 +1,35 @@
+# Любой сервер с OpenAI-совместимым API: Ollama, vLLM, llama.cpp, шлюз к YandexGPT.
+llm:
+  base_url: http://localhost:11434/v1
+  model: qwen2.5:3b
+  api_key_env: LLM_API_KEY   # имя переменной окружения, для Ollama ключ не нужен
+  timeout_s: 600
+
+# Сколько минут до и после срабатывания алерта забирать из источников.
+window:
+  before_min: 15
+  after_min: 2
+
+# Один и тот же алерт не разбирается чаще, чем раз в столько минут.
+cooldown_min: 10
+
+# В expr и filter подставляются метки алерта: $job, $instance и любые другие.
+sources:
+  - type: prometheus
+    url: http://localhost:9090
+    queries:
+      - name: Доля ошибок 5xx
+        expr: 'sum(rate(http_requests_total{job="$job",status=~"5.."}[1m])) / sum(rate(http_requests_total{job="$job"}[1m]))'
+  - type: opensearch
+    url: http://localhost:9200
+    index: "logs-*"
+    time_field: "@timestamp"
+    message_field: msg
+    level_field: level
+    filter: 'service:"$job"'
+
+notify:
+  reports_dir: reports
+  telegram:
+    token_env: TELEGRAM_TOKEN
+    chat_id_env: TELEGRAM_CHAT_ID

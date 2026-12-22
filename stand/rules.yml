@@ -1,0 +1,11 @@
+groups:
+  - name: shop
+    rules:
+      - alert: ShopHighErrorRate
+        expr: |
+          sum by (job) (rate(http_requests_total{job="shop",status=~"5.."}[1m]))
+            / sum by (job) (rate(http_requests_total{job="shop"}[1m])) > 0.2
+        for: 30s
+        labels: {severity: critical}
+        annotations:
+          summary: "Больше 20% запросов к shop заканчиваются ошибкой 5xx"
