@@ -1,0 +1,27 @@
+# Установка dozorny вместе с локальной моделью. Как пользоваться, написано в README, раздел «Установка».
+name: dozorny
+services:
+  dozorny:
+    image: ${DOZORNY_IMAGE:-ghcr.io/syntaxerrorgo/dozorny:latest}
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DOZORNY_CONFIG: /app/config.yaml
+    volumes:
+      - "./config.yaml:/app/config.yaml:ro"
+      - "data:/app/data"        # база: очередь, история расследований, оценки
+      - "reports:/app/reports"  # отчёты файлами, если не настроен Telegram
+    ports: ["${DOZORNY_PORT:-8080}:8080"]
+    depends_on: [ollama]
+
+  # Локальная модель. Если модель у тебя уже где-то работает, убери этот сервис и поправь llm.base_url в конфиге.
+  ollama:
+    image: ollama/ollama
+    restart: unless-stopped
+    environment: {OLLAMA_CONTEXT_LENGTH: "8192", OLLAMA_KEEP_ALIVE: "30m"}
+    volumes: ["ollama:/root/.ollama"]
+
+volumes:
+  data:
+  reports:
+  ollama:

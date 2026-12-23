@@ -83,3 +83,18 @@ def render(clusters: list[Cluster], start: datetime, end: datetime) -> str:
             head += "  [" + "; ".join(marks) + "]"
         out.append(f"{head}\n    {c.example}")
     return "\n".join(out)
+
+
+def silence(times: list[datetime], end: datetime) -> str | None:
+    """Замечает, что логи оборвались до конца окна. Молчание сервиса это тоже сигнал.
+
+    Порог зависит от ритма самого сервиса: для того, кто пишет строку в минуту, полминуты тишины это норма.
+    """
+    if len(times) < 20:
+        return None
+    first, last = min(times), max(times)
+    gap = (end - last).total_seconds()
+    usual = (last - first).total_seconds() / (len(times) - 1)
+    if gap > max(30.0, 20 * usual):
+        return f"Последняя строка лога в {last:%H:%M:%S}, после этого логов нет {gap:.0f} с до конца окна."
+    return None

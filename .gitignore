@@ -3,3 +3,7 @@ __pycache__/
 .pytest_cache/
 reports/*.md
 .env
+data/
+deploy/.env
+deploy/config.yaml
+stand/.env.zabbix

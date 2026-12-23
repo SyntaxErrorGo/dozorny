@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from string import Template
 
@@ -21,6 +21,14 @@ class Alert:
     def render(self, template: str) -> str:
         """Подставляет метки алерта: $job, $instance и так далее. Неизвестные оставляет как есть."""
         return Template(template).safe_substitute(self.labels)
+
+    def missing_labels(self, template: str) -> list[str]:
+        """Каких меток, упомянутых в шаблоне, у алерта нет.
+
+        Запрос с такими метками выполнять бессмысленно: у алерта про под нет метки job,
+        у алерта про сервис нет метки pod. Источники такие запросы пропускают.
+        """
+        return [name for name in Template(template).get_identifiers() if name not in self.labels]
 
 
 @dataclass
@@ -50,3 +58,78 @@ class Answer:
     text: str
     prompt_tokens: int = 0
     completion_tokens: int = 0
+
+
+@dataclass(frozen=True)
+class Check:
+    """Проверка, которую написал человек. Модель может только выбрать её, но не сочинить."""
+
+    title: str
+    command: str
+
+
+@dataclass(frozen=True)
+class Playbook:
+    """Что известно об окружении алерта и что по нему стоит проверить."""
+
+    name: str
+    match: dict[str, str] = field(default_factory=dict)
+    context: str = ""
+    checks: tuple[Check, ...] = ()
+
+    def matches(self, alert: Alert) -> bool:
+        return all(alert.labels.get(k) == v for k, v in self.match.items())
+
+    def for_alert(self, alert: Alert) -> Playbook:
+        """Плейбук под конкретный алерт: в команды подставлены его метки ($pod, $deployment),
+        а проверки, которым нужных меток не хватает, убраны. Нумерация дальше идёт по этому списку."""
+        checks = tuple(
+            Check(alert.render(c.title), alert.render(c.command))
+            for c in self.checks
+            if not alert.missing_labels(c.title + " " + c.command)
+        )
+        return replace(self, checks=checks)
+
+
+def pick_playbook(playbooks: tuple[Playbook, ...] | list[Playbook], alert: Alert) -> Playbook | None:
+    """Первый подходящий. Плейбук с пустым match подходит любому алерту, его ставят последним."""
+    return next((p for p in playbooks if p.matches(alert)), None)
+
+
+@dataclass(frozen=True)
+class Claim:
+    """Утверждение модели и цитата, которой она его подкрепила."""
+
+    claim: str
+    quote: str
+    verified: bool
+    note: str = ""
+
+
+@dataclass(frozen=True)
+class Diagnosis:
+    cause: str
+    evidence: tuple[Claim, ...]
+    checks: tuple[int, ...]  # номера проверок из плейбука, с единицы
+    confidence: str  # low, medium, high
+    confidence_reason: str
+
+
+@dataclass
+class Outcome:
+    """Итог одного расследования: всё, что нужно сохранить и показать."""
+
+    result: str  # ok, unparsed, llm_failed, no_data
+    report: str
+    evidence: list[Evidence]
+    diagnosis: Diagnosis | None
+    window_start: datetime
+    window_end: datetime
+    playbook: str | None
+    model: str
+    prompt_version: str
+    masked: int
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    llm_seconds: float = 0.0
+    checks: list[Check] = field(default_factory=list)  # проверки, попавшие в отчёт, уже с подставленными метками

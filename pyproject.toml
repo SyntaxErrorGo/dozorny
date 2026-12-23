@@ -10,6 +10,7 @@ dependencies = [
   "uvicorn>=0.30",
   "httpx>=0.27",
   "pydantic>=2.7",
+  "jinja2>=3.1",
   "pyyaml>=6",
   "prometheus-client>=0.20",
 ]
@@ -28,7 +29,7 @@ build-backend = "setuptools.build_meta"
 include = ["dozorny*"]
 
 [tool.setuptools.package-data]
-dozorny = ["prompts/*.md"]
+dozorny = ["prompts/*.md", "adapters/store/migrations/*.sql", "api/templates/*.html", "api/static/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -49,7 +50,7 @@ packages = ["dozorny"]
 strict = true
 plugins = ["pydantic.mypy"]
 
-# Правило 6 из ARCHITECTURE.md: ядро не знает про адаптеры.
+# Правило 8 из ARCHITECTURE.md: ядро не знает про адаптеры.
 [tool.importlinter]
 root_package = "dozorny"
 

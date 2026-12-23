@@ -1,0 +1,63 @@
+# Способ оповещения Zabbix, который отправляет проблемы в dozorny.
+# Импорт: Оповещения -> Способы оповещений -> Импорт. Проверено на Zabbix 7.0.
+# После импорта впиши в параметры свой адрес (url) и секрет вебхука (token).
+zabbix_export:
+  version: '7.0'
+  media_types:
+    - name: dozorny
+      type: WEBHOOK
+      parameters:
+        - name: url
+          value: 'http://dozorny:8080/webhook/zabbix'
+        - name: token
+          value: 'впиши-секрет-вебхука'
+        - name: event_id
+          value: '{EVENT.ID}'
+        - name: event_value
+          value: '{EVENT.VALUE}'
+        - name: event_name
+          value: '{EVENT.NAME}'
+        # точное время начала умеет только Zabbix 7.2 и новее, остальным хватает возраста события
+        - name: timestamp
+          value: '{EVENT.TIMESTAMP}'
+        - name: age
+          value: '{EVENT.AGE}'
+        - name: severity
+          value: '{EVENT.NSEVERITY}'
+        - name: trigger_id
+          value: '{TRIGGER.ID}'
+        - name: trigger_name
+          value: '{TRIGGER.NAME}'
+        - name: host
+          value: '{HOST.HOST}'
+        - name: host_name
+          value: '{HOST.NAME}'
+        - name: host_id
+          value: '{HOST.ID}'
+        - name: tags
+          value: '{EVENT.TAGSJSON}'
+        - name: opdata
+          value: '{EVENT.OPDATA}'
+      script: |
+        // Всё, кроме адреса и секрета, уходит в dozorny как есть: разбирает поля он сам.
+        var params = JSON.parse(value);
+        var body = {};
+        Object.keys(params).forEach(function (key) {
+            if (key !== 'url' && key !== 'token') {
+                body[key] = params[key];
+            }
+        });
+        var request = new HttpRequest();
+        request.addHeader('Content-Type: application/json');
+        request.addHeader('Authorization: Bearer ' + params.token);
+        var response = request.post(params.url, JSON.stringify(body));
+        if (request.getStatus() !== 202) {
+            throw 'dozorny ответил ' + request.getStatus() + ': ' + response;
+        }
+        return response;
+      description: 'Отправляет проблему в dozorny, он собирает данные вокруг неё и присылает разбор.'
+      message_templates:
+        - event_source: TRIGGERS
+          operation_mode: PROBLEM
+          subject: '{EVENT.NAME}'
+          message: '{EVENT.NAME}'

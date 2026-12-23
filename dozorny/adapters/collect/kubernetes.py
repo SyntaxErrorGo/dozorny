@@ -1,0 +1,207 @@
+"""Kubernetes: события, состояние подов и осмотр системы. Только чтение, через обычный HTTP API кластера."""
+
+from __future__ import annotations
+
+import asyncio
+import re
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Literal
+
+import httpx
+from pydantic import BaseModel, ConfigDict, Field
+
+from ...core.models import Alert, Evidence
+from ...core.sysmap import Component, SystemMap
+from ...reduce import events as ev
+
+SA = "/var/run/secrets/kubernetes.io/serviceaccount"
+WORKLOADS = {"deployments": "Deployment", "statefulsets": "StatefulSet", "daemonsets": "DaemonSet"}
+
+
+class KubernetesConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    type: Literal["kubernetes"]
+    namespace: str = "$namespace"  # берётся из метки алерта
+    title: str = "Kubernetes: события и состояние подов (время в UTC)"
+    # По умолчанию настройки пода внутри кластера: адрес API и учётка сервиса.
+    url: str = "https://kubernetes.default.svc"
+    token_file: str = f"{SA}/token"
+    ca_file: str = f"{SA}/ca.crt"
+    timeout_s: float = Field(default=10, gt=0)
+    max_events: int = Field(default=20, gt=0)
+    # Какие namespace осматривать при построении карты. Задаётся из раздела discovery конфига.
+    discover_namespaces: list[str] = []
+
+
+def _time(value: str | None) -> datetime | None:
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00")) if value else None
+    except ValueError:
+        return None
+
+
+class KubernetesCollector:
+    name = "kubernetes"
+    config_model = KubernetesConfig
+
+    def __init__(self, cfg: KubernetesConfig, transport: httpx.AsyncBaseTransport | None = None):
+        self.cfg = cfg
+        self.url = cfg.url.rstrip("/")
+        self._transport = transport  # подменяется в тестах
+
+    def _client(self) -> httpx.AsyncClient:
+        headers = {}
+        token = Path(self.cfg.token_file)
+        if token.is_file():
+            # токен читается при каждом запросе: кластер его периодически обновляет
+            headers["Authorization"] = f"Bearer {token.read_text().strip()}"
+        verify: str | bool = self.cfg.ca_file if Path(self.cfg.ca_file).is_file() else True
+        if self._transport is not None:
+            return httpx.AsyncClient(timeout=self.cfg.timeout_s, headers=headers, transport=self._transport)
+        return httpx.AsyncClient(timeout=self.cfg.timeout_s, headers=headers, verify=verify)
+
+    async def _items(self, client: httpx.AsyncClient, path: str) -> list[dict[str, Any]]:
+        r = await client.get(f"{self.url}{path}")
+        r.raise_for_status()
+        items = r.json().get("items") or []
+        return [i for i in items if isinstance(i, dict)]
+
+    # --- сбор данных по алерту ---
+
+    async def collect(self, alert: Alert, start: datetime, end: datetime) -> list[Evidence]:
+        if alert.missing_labels(self.cfg.namespace):
+            return []
+        ns = alert.render(self.cfg.namespace)
+        async with self._client() as client:
+            raw_events, pods, deployments, statefulsets = await asyncio.gather(
+                self._items(client, f"/api/v1/namespaces/{ns}/events"),
+                self._items(client, f"/api/v1/namespaces/{ns}/pods"),
+                self._items(client, f"/apis/apps/v1/namespaces/{ns}/deployments"),
+                self._items(client, f"/apis/apps/v1/namespaces/{ns}/statefulsets"),
+            )
+        # Верхней границы нет намеренно: Kubernetes хранит повторяющееся событие одной записью и двигает
+        # её время вперёд. Событие, начавшееся в окне и повторившееся позже, иначе пропало бы.
+        events = [e for e in map(self._event, raw_events) if e is not None and e.at >= start]
+        workloads = self._workload_lines(deployments, "Deployment") + self._workload_lines(statefulsets, "StatefulSet")
+        pod_lines = [line for pod in pods for line in self._pod_lines(pod, start)]
+        text = "\n".join(
+            [
+                f"События в namespace {ns} с начала окна:",
+                ev.render(events, self.cfg.max_events),
+                "",
+                "Сервисы, у которых реплик меньше нужного или задано ноль:",
+                "\n".join(workloads) or "таких нет",
+                "",
+                "Поды с проблемами:",
+                "\n".join(pod_lines) or "таких нет",
+            ]
+        )
+        stats = {"events": len(events), "problem_pods": len(pod_lines)}
+        return [Evidence(self.name, self.cfg.title, text, stats)]
+
+    @staticmethod
+    def _event(raw: dict[str, Any]) -> ev.Event | None:
+        at = _time((raw.get("series") or {}).get("lastObservedTime")) or _time(raw.get("lastTimestamp"))
+        at = at or _time(raw.get("eventTime"))
+        at = at or _time((raw.get("metadata") or {}).get("creationTimestamp"))
+        if at is None:
+            return None
+        obj = raw.get("involvedObject") or {}
+        return ev.Event(
+            at=at,
+            type=str(raw.get("type", "Normal")),
+            reason=str(raw.get("reason", "")),
+            kind=str(obj.get("kind", "")),
+            name=str(obj.get("name", "")),
+            message=str(raw.get("message", "")),
+            count=int(raw.get("count") or 1),
+        )
+
+    @staticmethod
+    def _workload_lines(items: list[dict[str, Any]], kind: str) -> list[str]:
+        lines = []
+        for item in items:
+            desired = (item.get("spec") or {}).get("replicas")
+            status = item.get("status") or {}
+            ready = int(status.get("availableReplicas") or status.get("readyReplicas") or 0)
+            if desired is None or (desired != 0 and ready >= desired):
+                continue
+            name = item["metadata"]["name"]
+            line = f"{kind} {name}: задано реплик {desired}, работает {ready}"
+            changed = [_time(c.get("lastUpdateTime")) for c in status.get("conditions") or []]
+            latest = max((c for c in changed if c is not None), default=None)
+            if latest:
+                line += f", последнее изменение состояния в {latest:%H:%M:%S}"
+            lines.append(line)
+        return lines
+
+    @staticmethod
+    def _pod_lines(pod: dict[str, Any], since: datetime) -> list[str]:
+        name = pod["metadata"]["name"]
+        status = pod.get("status") or {}
+        lines = []
+        phase = status.get("phase")
+        if phase in ("Pending", "Failed", "Unknown"):
+            reason = status.get("reason") or next(
+                (c.get("reason") for c in status.get("conditions") or [] if c.get("status") == "False"), ""
+            )
+            lines.append(f"Pod {name}: состояние {phase}" + (f", причина {reason}" if reason else ""))
+        for cs in status.get("containerStatuses") or []:
+            facts = []
+            waiting = (cs.get("state") or {}).get("waiting") or {}
+            if waiting.get("reason") and waiting["reason"] != "ContainerCreating":
+                facts.append(f"ждёт запуска, причина {waiting['reason']}")
+            last = (cs.get("lastState") or {}).get("terminated") or {}
+            finished = _time(last.get("finishedAt"))
+            # Kubernetes помнит прошлое завершение контейнера бессрочно. Давнее к этому алерту не относится.
+            if last and (waiting.get("reason") or (finished is not None and finished >= since)):
+                when = f" в {finished:%H:%M:%S}" if finished else ""
+                facts.append(
+                    f"прошлый запуск завершился: {last.get('reason', '?')}, код {last.get('exitCode', '?')}{when}"
+                )
+            restarts = int(cs.get("restartCount") or 0)
+            if facts or (restarts and not cs.get("ready", True)):
+                facts.append(f"перезапусков {restarts}")
+                lines.append(f"Pod {name}, контейнер {cs.get('name', '?')}: " + "; ".join(facts))
+        return lines
+
+    # --- осмотр системы ---
+
+    async def discover(self, system_map: SystemMap) -> None:
+        async with self._client() as client:
+            for ns in self.cfg.discover_namespaces or system_map.namespaces:
+                found = []
+                for path, kind in WORKLOADS.items():
+                    for item in await self._items(client, f"/apis/apps/v1/namespaces/{ns}/{path}"):
+                        found.append((self._component(ns, kind, item), item))
+                names = [c.name for c, _ in found]
+                for component, item in found:
+                    component.depends_on = self._references(item, [n for n in names if n != component.name])
+                    system_map.components.append(component)
+
+    @staticmethod
+    def _component(ns: str, kind: str, item: dict[str, Any]) -> Component:
+        spec = item.get("spec") or {}
+        containers = ((spec.get("template") or {}).get("spec") or {}).get("containers") or []
+        limits = {}
+        for c in containers:
+            memory = ((c.get("resources") or {}).get("limits") or {}).get("memory")
+            if memory:
+                limits[str(c.get("name"))] = str(memory)
+        return Component(
+            namespace=ns,
+            name=item["metadata"]["name"],
+            kind=kind,
+            replicas=spec.get("replicas"),
+            containers=[str(c.get("name")) for c in containers],
+            images=[str(c.get("image")) for c in containers],
+            memory_limits=limits,
+        )
+
+    @staticmethod
+    def _references(item: dict[str, Any], others: list[str]) -> list[str]:
+        """На какие соседние сервисы ссылаются настройки контейнеров. Значения секретов сюда не попадают."""
+        containers = (((item.get("spec") or {}).get("template") or {}).get("spec") or {}).get("containers") or []
+        values = " ".join(str(e.get("value", "")) for c in containers for e in c.get("env") or [])
+        return sorted(n for n in others if re.search(rf"(?<![\w-]){re.escape(n)}(?![\w-])", values))

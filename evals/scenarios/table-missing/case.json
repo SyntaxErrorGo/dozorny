@@ -1,0 +1,39 @@
+{
+  "alert": {
+    "name": "ShopHighErrorRate",
+    "status": "firing",
+    "labels": {
+      "alertname": "ShopHighErrorRate",
+      "job": "shop",
+      "severity": "critical"
+    },
+    "annotations": {
+      "summary": "Больше 20% запросов к shop заканчиваются ошибкой 5xx"
+    },
+    "starts_at": "2026-12-22T21:08:30.476000+00:00",
+    "fingerprint": "fd05c796fb43c9f1"
+  },
+  "window_start": "2026-12-22T21:05:30.476000+00:00",
+  "window_end": "2026-12-22T21:08:35.488268+00:00",
+  "evidence": [
+    {
+      "source": "prometheus",
+      "title": "Метрики за окно (время в UTC)",
+      "text": "Доля ошибок 5xx: данные есть только с 21:08:00; в начале 0.2628, минимум 0.2628, максимум 0.7772 в 21:08:30, сейчас 0.7772; самое резкое изменение: с 0.5149 до 0.7772 в 21:08:30\nЗапросов в секунду: в начале 4.436, минимум 4.418, максимум 4.637 в 21:08:00, сейчас 4.488\nВремя ответа p95, секунды: в начале 0.04687, минимум 0.0443, максимум 0.04726 в 21:06:00, сейчас 0.0443\nСервис отвечает Prometheus (1 да, 0 нет) (instance=shop:8000,job=shop): всё время ровно 1",
+      "stats": {
+        "series": 4
+      },
+      "ok": true
+    },
+    {
+      "source": "opensearch",
+      "title": "Логи за окно, свёрнутые в шаблоны (время в UTC)",
+      "text": "Всего строк за окно: 823, разобрано последних 823, разных шаблонов: 2, показано 2.\nx229  21:07:44..21:08:34  [ОШИБКА; НОВОЕ, до этого в окне не встречалось]\n    order 451691 failed: UndefinedTable: relation \"orders\" does not exist LINE 1: INSERT INTO orders (id, amount) VALUES ($1, $2)                     ^\nx594  21:05:30..21:07:43\n    order 485412 created in 9 ms",
+      "stats": {
+        "lines": 823,
+        "templates": 2
+      },
+      "ok": true
+    }
+  ]
+}

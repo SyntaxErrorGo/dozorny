@@ -1,0 +1,180 @@
+/* Интерфейс dozorny. Всё лежит внутри сервиса: в закрытом контуре страница не должна ходить в интернет. */
+
+:root {
+  --bg: #050303;
+  --panel: #110b0a;
+  --line: #2b1c19;
+  --line-strong: #4a2e29;
+  --text: #ece2dc;
+  --muted: #a39088;
+  --alarm: #ff3b2b;        /* тревога и то, что не подтвердилось */
+  --found: #9bd28a;        /* цитата найдена в данных */
+  --caution: #f0b24a;      /* средняя уверенность, частично */
+  --mono: "JetBrains Mono", "JetBrainsMono Nerd Font", ui-monospace, "DejaVu Sans Mono", Menlo, Consolas, monospace;
+  --prose: system-ui, -apple-system, "Segoe UI", "Noto Sans", Roboto, sans-serif;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+
+html { background: var(--bg); color-scheme: dark; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 15px/1.55 var(--prose);
+  -webkit-font-smoothing: antialiased;
+}
+
+a { color: inherit; }
+a:focus-visible, button:focus-visible, input:focus-visible, summary:focus-visible {
+  outline: 2px solid var(--alarm);
+  outline-offset: 2px;
+}
+::selection { background: var(--alarm); color: #000; }
+
+.page { max-width: 1040px; margin: 0 auto; padding: 0 24px 80px; }
+
+/* --- шапка --- */
+.top {
+  display: flex; align-items: baseline; gap: 28px;
+  padding: 22px 0 18px; border-bottom: 1px solid var(--line);
+}
+.mark { font: 700 18px/1 var(--mono); color: var(--alarm); text-decoration: none; letter-spacing: -0.02em; }
+.mark span { color: var(--text); }
+.top nav { display: flex; gap: 22px; font: 400 13px/1 var(--mono); }
+.top nav a { color: var(--muted); text-decoration: none; padding-bottom: 4px; border-bottom: 1px solid transparent; }
+.top nav a:hover { color: var(--text); }
+.top nav a[aria-current="page"] { color: var(--text); border-bottom-color: var(--alarm); }
+.top form { margin-left: auto; }
+
+h1 { font: 700 26px/1.2 var(--mono); letter-spacing: -0.02em; margin: 34px 0 6px; }
+h2 { font: 700 14px/1.3 var(--mono); margin: 40px 0 14px; color: var(--muted); }
+p { margin: 0 0 12px; }
+.lead { color: var(--muted); max-width: 68ch; margin-bottom: 26px; }
+.mono { font-family: var(--mono); }
+.muted { color: var(--muted); }
+
+button, .button {
+  font: 400 13px/1 var(--mono); color: var(--text); background: transparent;
+  border: 1px solid var(--line-strong); padding: 9px 14px; cursor: pointer; text-decoration: none;
+}
+button:hover, .button:hover { border-color: var(--text); }
+button.quiet { border-color: transparent; color: var(--muted); padding: 4px 0; }
+button.quiet:hover { color: var(--text); border-color: transparent; }
+input[type="text"], input[type="password"] {
+  font: 400 14px/1 var(--mono); color: var(--text); background: var(--panel);
+  border: 1px solid var(--line-strong); padding: 10px 12px; min-width: 0;
+}
+
+/* --- лента расследований --- */
+.feed { border-top: 1px solid var(--line); }
+.row {
+  display: grid; grid-template-columns: 118px minmax(0, 1fr) 176px;
+  gap: 4px 22px; padding: 16px 10px; border-bottom: 1px solid var(--line);
+  text-decoration: none; align-items: start;
+}
+.row:hover { background: var(--panel); }
+.row time { font: 400 12px/1.6 var(--mono); color: var(--muted); }
+.row .what { font: 700 14px/1.4 var(--mono); }
+.row .what em { font-style: normal; font-weight: 400; color: var(--muted); }
+.row .cause { color: var(--text); margin-top: 3px; max-width: 70ch; }
+.row .cause.none { color: var(--muted); }
+.row .side { font: 400 12px/1.7 var(--mono); text-align: right; color: var(--muted); white-space: nowrap; }
+.tally .ok { color: var(--found); }
+.tally .bad { color: var(--alarm); }
+.conf-high { color: var(--found); }
+.conf-medium { color: var(--caution); }
+.conf-low { color: var(--muted); }
+.verdict-correct { color: var(--found); }
+.verdict-partial { color: var(--caution); }
+.verdict-wrong { color: var(--alarm); }
+.empty { padding: 48px 10px; color: var(--muted); max-width: 60ch; }
+
+/* --- страница расследования --- */
+.crumbs { font: 400 12px/1 var(--mono); color: var(--muted); margin-top: 26px; }
+.crumbs a { text-decoration: none; }
+.crumbs a:hover { color: var(--text); }
+.labels { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0 6px; }
+.labels span { font: 400 12px/1 var(--mono); color: var(--muted); border: 1px solid var(--line); padding: 5px 8px; }
+.when { font: 400 12px/1.6 var(--mono); color: var(--muted); }
+
+.cause-block { margin: 34px 0 8px; max-width: 72ch; }
+.cause-block .said { font-size: 22px; line-height: 1.42; margin: 0; }
+.cause-block .conf { margin-top: 14px; color: var(--muted); }
+.notice { border: 1px solid var(--line-strong); padding: 16px 18px; margin: 30px 0; max-width: 72ch; }
+.notice strong { color: var(--alarm); font-weight: 400; font-family: var(--mono); }
+
+/* Доказательства: слева на полях отметка проверки. Это главное, что отличает dozorny. */
+.proof { list-style: none; margin: 0; padding: 0; }
+.proof li {
+  display: grid; grid-template-columns: 34px minmax(0, 1fr);
+  padding: 14px 0; border-top: 1px solid var(--line);
+}
+.proof li:last-child { border-bottom: 1px solid var(--line); }
+.proof .stamp { font: 700 18px/1.3 var(--mono); }
+.proof .yes .stamp { color: var(--found); }
+.proof .no .stamp { color: var(--alarm); }
+.proof .claim { margin: 0; }
+.proof blockquote {
+  margin: 8px 0 0; padding: 9px 12px; background: var(--panel);
+  font: 400 13px/1.55 var(--mono); overflow-wrap: anywhere; color: var(--text);
+}
+.proof .no blockquote { color: var(--muted); text-decoration: line-through; text-decoration-color: var(--alarm); }
+.proof .why { font: 400 12px/1.5 var(--mono); margin: 7px 0 0; }
+.proof .yes .why { color: var(--muted); }
+.proof .no .why { color: var(--alarm); }
+
+.checks { margin: 0; padding: 0; list-style: none; counter-reset: check; }
+.checks li { padding: 14px 0; border-top: 1px solid var(--line); counter-increment: check; }
+.checks li:last-child { border-bottom: 1px solid var(--line); }
+.checks .title { display: flex; gap: 12px; align-items: baseline; }
+.checks .title::before { content: counter(check) "."; font-family: var(--mono); color: var(--muted); }
+.checks .title span { flex: 1; }
+.checks pre { margin: 9px 0 0 24px; }
+pre {
+  font: 400 13px/1.55 var(--mono); background: var(--panel); padding: 10px 12px; margin: 0;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+
+details { border-top: 1px solid var(--line); }
+details:last-of-type { border-bottom: 1px solid var(--line); }
+summary { cursor: pointer; padding: 13px 0; font: 400 13px/1.4 var(--mono); }
+summary em { font-style: normal; color: var(--muted); }
+summary .down { color: var(--alarm); }
+details pre { margin-bottom: 16px; }
+
+.rate { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.rate input[type="text"] { flex: 1 1 240px; }
+.rate button[value="correct"]:hover { border-color: var(--found); color: var(--found); }
+.rate button[value="partial"]:hover { border-color: var(--caution); color: var(--caution); }
+.rate button[value="wrong"]:hover { border-color: var(--alarm); color: var(--alarm); }
+.history { list-style: none; padding: 0; margin: 0 0 16px; font: 400 13px/1.6 var(--mono); }
+.meta { margin-top: 46px; font: 400 12px/1.7 var(--mono); color: var(--muted); }
+
+/* --- карта системы --- */
+.map { width: 100%; border-collapse: collapse; font-size: 14px; }
+.map th { font: 400 12px/1.4 var(--mono); color: var(--muted); text-align: left; padding: 10px 14px 10px 0; border-bottom: 1px solid var(--line-strong); }
+.map td { padding: 13px 14px 13px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+.map td:first-child { font: 700 14px/1.4 var(--mono); white-space: nowrap; }
+.map .arrow { color: var(--alarm); font-family: var(--mono); }
+.map .blind { color: var(--caution); }
+.alerts { display: flex; flex-wrap: wrap; gap: 6px; }
+.alerts span { font: 400 12px/1 var(--mono); border: 1px solid var(--line); padding: 6px 9px; }
+
+/* --- вход --- */
+.login { max-width: 380px; margin: 16vh auto 0; }
+.login form { display: flex; gap: 10px; margin-top: 18px; }
+.login input { flex: 1; }
+.error { color: var(--alarm); font: 400 13px/1.5 var(--mono); margin-top: 12px; }
+
+@media (max-width: 720px) {
+  .page { padding: 0 16px 60px; }
+  .top { flex-wrap: wrap; gap: 14px 20px; }
+  h1 { font-size: 21px; }
+  .row { grid-template-columns: 1fr; gap: 4px; padding: 14px 4px; }
+  .row .side { text-align: left; }
+  .cause-block .said { font-size: 18px; }
+  .checks pre { margin-left: 0; }
+  .map th:nth-child(n+4), .map td:nth-child(n+4) { display: none; }
+}

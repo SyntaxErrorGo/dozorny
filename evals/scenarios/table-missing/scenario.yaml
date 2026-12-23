@@ -1,0 +1,9 @@
+title: Таблица пропала после миграции
+story: Неудачная миграция переименовала таблицу orders. Сервис пишет в таблицу, которой больше нет.
+alert: ShopHighErrorRate
+expect:
+  cause_all:
+    - [таблиц, relation, orders, отношен]
+    - [не существ, отсутств, does not exist, не найден, удален, переимен, пропал, нет таблиц, не содерж]
+  evidence_any: ["does not exist", "undefinedtable"]
+  checks_any: ["Какие таблицы есть в базе"]

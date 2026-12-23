@@ -1,4 +1,4 @@
-"""Расследование одного алерта: собрать, замаскировать, спросить модель, отправить."""
+"""Расследование одного алерта: собрать, замаскировать, спросить модель, проверить ответ."""
 
 from __future__ import annotations
 
@@ -10,19 +10,21 @@ from datetime import UTC, datetime, timedelta
 
 from prometheus_client import Counter, Histogram
 
-from ..ports import Collector, Notifier, Reasoner
-from ..redact import redact
-from .models import Alert, Evidence
-from .prompt import PROMPT_VERSION, build_prompt, system_prompt
+from ..ports import Collector, Reasoner
+from ..redact import join, redact
+from . import diagnosis as dx
+from .models import Alert, Diagnosis, Evidence, Outcome, Playbook, pick_playbook
+from .prompt import PROMPT_VERSION, data_block, guidance_block, system_prompt
+from .report import chosen_checks, render
 
 log = logging.getLogger("dozorny")
 
 INVESTIGATIONS = Counter("dozorny_investigations_total", "Расследования по итогу", ["result"])
 SOURCE_ERRORS = Counter("dozorny_source_errors_total", "Ошибки источников", ["source"])
-NOTIFY_ERRORS = Counter("dozorny_notify_errors_total", "Ошибки доставки отчёта", ["notifier"])
 LLM_SECONDS = Histogram("dozorny_llm_seconds", "Время ответа модели", buckets=(1, 5, 15, 30, 60, 120, 300, 600))
 LLM_TOKENS = Counter("dozorny_llm_tokens_total", "Токены модели", ["kind"])
 REDACTED = Counter("dozorny_redacted_total", "Замаскированные значения")
+CLAIMS = Counter("dozorny_claims_total", "Цитаты модели по итогу проверки", ["verified"])
 
 
 async def _collect(collector: Collector, alert: Alert, start: datetime, end: datetime) -> list[Evidence]:
@@ -35,14 +37,6 @@ async def _collect(collector: Collector, alert: Alert, start: datetime, end: dat
         return [Evidence(collector.name, f"Источник {collector.name}", text, ok=False)]
 
 
-async def _notify(notifier: Notifier, title: str, text: str) -> None:
-    try:
-        await notifier.send(title, text)
-    except Exception as exc:  # один канал не должен мешать остальным
-        NOTIFY_ERRORS.labels(notifier.name).inc()
-        log.error("канал %s не доставил отчёт: %s", notifier.name, exc)
-
-
 def window_for(
     alert: Alert, before: timedelta, after: timedelta, now: datetime | None = None
 ) -> tuple[datetime, datetime]:
@@ -53,63 +47,125 @@ def window_for(
     return start, end
 
 
+async def collect_evidence(
+    alert: Alert, collectors: Sequence[Collector], start: datetime, end: datetime
+) -> list[Evidence]:
+    groups = await asyncio.gather(*(_collect(c, alert, start, end) for c in collectors))
+    return [ev for group in groups for ev in group]
+
+
 async def investigate(
     alert: Alert,
     *,
     collectors: Sequence[Collector],
     reasoner: Reasoner,
-    notifiers: Sequence[Notifier],
+    playbooks: Sequence[Playbook] = (),
     before: timedelta,
     after: timedelta,
-) -> str:
-    started = time.monotonic()
+    system_context: str = "",
+) -> Outcome:
     start, end = window_for(alert, before, after)
+    evidence = await collect_evidence(alert, collectors, start, end)
+    return await reason(
+        alert, evidence, start=start, end=end, reasoner=reasoner, playbooks=playbooks, system_context=system_context
+    )
 
-    groups = await asyncio.gather(*(_collect(c, alert, start, end) for c in collectors))
-    evidence = [ev for group in groups for ev in group]
 
-    prompt = redact(build_prompt(alert, evidence))
-    REDACTED.inc(prompt.masked)
+async def reason(
+    alert: Alert,
+    evidence: list[Evidence],
+    *,
+    start: datetime,
+    end: datetime,
+    reasoner: Reasoner,
+    playbooks: Sequence[Playbook] = (),
+    system_context: str = "",
+) -> Outcome:
+    """Вторая половина расследования: от собранных данных до отчёта.
 
-    body, note, result = "", "", "ok"
-    if not any(ev.ok for ev in evidence):
-        body, result = "Ни один источник не ответил, разбирать нечего. Сырые ошибки источников ниже.", "no_data"
+    Вынесена отдельно, чтобы тот же разбор можно было повторить на сохранённых данных
+    с другой моделью или другим текстом запроса.
+    """
+    started = time.monotonic()
+    playbook = pick_playbook(list(playbooks), alert)
+    if playbook is not None:
+        playbook = playbook.for_alert(alert)
+
+    # Маскируем всё, что уйдёт в модель, включая текст плейбука: его пишет человек, и туда тоже попадают пароли.
+    data = redact(data_block(alert, evidence))
+    # Справка идёт первой, данные последними: так модель реже путает список проверок с данными.
+    prompt = join(redact(guidance_block(playbook, system_context)), data)
+    masked = prompt.masked
+    REDACTED.inc(masked)
+
+    diagnosis: Diagnosis | None = None
+    fallback, note, result = "", "", "ok"
+    prompt_tokens = completion_tokens = 0
+    llm_seconds = 0.0
+    if not evidence:
+        fallback = (
+            "Для этого алерта в конфиге нет ни одного подходящего запроса: всем источникам нужны метки, "
+            "которых у алерта нет. Добавь запросы, которые опираются на его метки."
+        )
+        result = "no_data"
+    elif not any(ev.ok for ev in evidence):
+        fallback, result = "Ни один источник не ответил, разбирать нечего. Ошибки источников ниже.", "no_data"
     else:
         try:
             t0 = time.monotonic()
-            answer = await reasoner.ask(system_prompt(), prompt)
-            took = time.monotonic() - t0
-            LLM_SECONDS.observe(took)
-            LLM_TOKENS.labels("prompt").inc(answer.prompt_tokens)
-            LLM_TOKENS.labels("completion").inc(answer.completion_tokens)
-            body = answer.text
+            answer = await reasoner.ask(system_prompt(), prompt, dx.SCHEMA)
+            llm_seconds = time.monotonic() - t0
+            prompt_tokens, completion_tokens = answer.prompt_tokens, answer.completion_tokens
+            LLM_SECONDS.observe(llm_seconds)
+            LLM_TOKENS.labels("prompt").inc(prompt_tokens)
+            LLM_TOKENS.labels("completion").inc(completion_tokens)
             note = (
-                f"модель {reasoner.model}, запрос {PROMPT_VERSION}, {took:.0f} с, "
-                f"токены {answer.prompt_tokens}+{answer.completion_tokens}"
+                f"модель {reasoner.model}, запрос {PROMPT_VERSION}, {llm_seconds:.0f} с, "
+                f"токены {prompt_tokens}+{completion_tokens}"
             )
+            diagnosis = dx.parse(answer.text, data.text, len(playbook.checks) if playbook else 0)
+            if diagnosis is None:
+                result = "unparsed"
+                fallback = (
+                    "Модель ответила не в том формате, проверить её вывод нельзя. Её ответ как есть:\n"
+                    + redact(answer.text).text
+                    + "\n\nСобранные данные:"
+                )
+            else:
+                for claim in diagnosis.evidence:
+                    CLAIMS.labels(str(claim.verified).lower()).inc()
         except Exception as exc:  # модель недоступна: отдаём собранное как есть
             log.warning("модель недоступна: %s", exc)
-            body = f"Модель не ответила ({type(exc).__name__}). Вывода нет, собранные данные ниже."
+            fallback = f"Модель не ответила ({type(exc).__name__}). Вывода нет, собранные данные ниже."
             result = "llm_failed"
     INVESTIGATIONS.labels(result).inc()
 
-    labels = ", ".join(f"{k}={v}" for k, v in alert.labels.items() if k != "alertname")
-    lines = [
-        f"Разбор алерта {alert.name} ({labels})",
-        f"Сработал {alert.starts_at:%H:%M:%S} UTC, окно {start:%H:%M}..{end:%H:%M}",
-        "",
-        body,
-        "",
-    ]
-    if result != "ok":
-        lines += [prompt.text, ""]
-    stats = ", ".join(
-        f"{ev.source}: " + ", ".join(f"{k}={v}" for k, v in ev.stats.items()) for ev in evidence if ev.stats
-    )
     total = f"всего {time.monotonic() - started:.0f} с"
-    footer = [p for p in (stats, f"замаскировано значений: {prompt.masked}", note, total) if p]
-    lines.append("Собрано: " + "; ".join(footer))
-    report = "\n".join(lines)
-
-    await asyncio.gather(*(_notify(n, alert.name, report) for n in notifiers))
-    return report
+    report = render(
+        alert,
+        start=start,
+        end=end,
+        diagnosis=diagnosis,
+        playbook=playbook,
+        fallback=fallback,
+        raw_data=data.text,
+        evidence=evidence,
+        masked=masked,
+        note="; ".join(p for p in (note, total) if p),
+    )
+    return Outcome(
+        result=result,
+        report=report,
+        evidence=evidence,
+        diagnosis=diagnosis,
+        window_start=start,
+        window_end=end,
+        playbook=playbook.name if playbook else None,
+        model=reasoner.model,
+        prompt_version=PROMPT_VERSION,
+        masked=masked,
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+        llm_seconds=llm_seconds,
+        checks=chosen_checks(diagnosis, playbook),
+    )

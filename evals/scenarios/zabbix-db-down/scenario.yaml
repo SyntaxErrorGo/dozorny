@@ -1,0 +1,11 @@
+title: База остановлена, алерт из Zabbix
+story: >
+  Та же поломка, что в db-down, но замечает её Zabbix, а не Prometheus. В алерте нет метки job,
+  данные берутся из истории метрик Zabbix и из логов по тегу хоста. Стенду нужен make zabbix.
+alert: Сервис shop отвечает ошибками
+expect:
+  cause_all:
+    - [баз, db, postgres]
+    - [подключ, недоступ, resolve, не найден, не отвеча, name or service, имя, имени, соедин, по сети]
+  evidence_any: ["failed to resolve host", "connection refused", "name or service not known", "с 1 до 0"]
+  checks_any: ["Запущен ли контейнер базы", "Отвечает ли база на подключения"]

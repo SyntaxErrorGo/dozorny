@@ -1,0 +1,38 @@
+{{- if .Values.kubernetes.enabled }}
+# Доступ dozorny к Kubernetes: только чтение и только в перечисленных namespace. Секреты он читать не может.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .Release.Name }}
+  labels: {{- include "dozorny.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Name }}-{{ .Release.Namespace }}-read
+  labels: {{- include "dozorny.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [pods, services, events]
+    verbs: [get, list]
+  - apiGroups: [apps]
+    resources: [deployments, statefulsets, daemonsets, replicasets]
+    verbs: [get, list]
+{{- range .Values.kubernetes.namespaces }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $.Release.Name }}-read
+  namespace: {{ . }}
+  labels: {{- include "dozorny.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $.Release.Name }}-{{ $.Release.Namespace }}-read
+subjects:
+  - kind: ServiceAccount
+    name: {{ $.Release.Name }}
+    namespace: {{ $.Release.Namespace }}
+{{- end }}
+{{- end }}

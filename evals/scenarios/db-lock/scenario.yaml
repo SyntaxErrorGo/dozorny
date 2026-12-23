@@ -1,0 +1,8 @@
+title: Таблица заблокирована
+story: Долгая транзакция держит блокировку на таблице orders. Запросы сервиса ждут и отменяются по таймауту.
+alert: ShopHighErrorRate
+expect:
+  cause_all:
+    - [таймаут, timeout, тайм-аут, вовремя, долг, блокир, отмен, завис]
+  evidence_any: ["statement timeout", "querycanceled"]
+  checks_any: ["Долгие запросы и ожидания блокировок в базе"]

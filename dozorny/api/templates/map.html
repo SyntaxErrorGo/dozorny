@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}Карта системы dozorny{% endblock %}
+{% block body %}
+<main>
+  <h1>Карта системы</h1>
+  {% if not system %}
+  <p class="empty">Карты пока нет. Чтобы dozorny осмотрел систему сам, перечисли namespace в разделе
+    <span class="mono">discovery</span> конфига и подключи источник <span class="mono">kubernetes</span>.</p>
+  {% else %}
+  <p class="lead">dozorny осмотрел систему сам {{ system.discovered_at | stamp }} UTC. Это же описание он передаёт модели вместе с алертом.</p>
+
+  {% for namespace in system.namespaces %}
+  <h2>namespace {{ namespace }}</h2>
+  <table class="map">
+    <thead><tr><th>Сервис</th><th>Вид</th><th>Реплик</th><th>Обращается к</th><th>Мониторинг</th><th>Лимит памяти</th></tr></thead>
+    <tbody>
+      {% for c in system.components if c.namespace == namespace %}
+      <tr>
+        <td>{{ c.name }}</td>
+        <td>{{ c.kind }}</td>
+        <td class="mono">{{ c.replicas if c.replicas is not none else '' }}</td>
+        <td>{% for dep in c.depends_on %}<span class="arrow">→</span> {{ dep }}{% if not loop.last %}<br>{% endif %}{% else %}<span class="muted">не видно</span>{% endfor %}</td>
+        <td>{% if c.metrics_jobs %}<span class="mono">{{ c.metrics_jobs | join(', ') }}</span>{% else %}<span class="blind">не опрашивается</span>{% endif %}</td>
+        <td class="mono">{% for name, limit in c.memory_limits.items() %}{{ name }} {{ limit }}{% if not loop.last %}<br>{% endif %}{% endfor %}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% set rules = system.alerts | selectattr('namespace', 'equalto', namespace) | list %}
+  {% if rules %}
+  <h2>Алерты мониторинга для {{ namespace }}</h2>
+  <div class="alerts">{% for a in rules %}<span title="{{ a.summary }}">{{ a.name }}</span>{% endfor %}</div>
+  {% endif %}
+  {% endfor %}
+
+  <p class="meta">Связи между сервисами взяты из открытых настроек контейнеров. Адреса, которые лежат в секретах, dozorny не видит, поэтому часть связей может отсутствовать.</p>
+  {% for note in system.notes %}<p class="error">{{ note }}</p>{% endfor %}
+  {% endif %}
+</main>
+{% endblock %}

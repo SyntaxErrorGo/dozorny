@@ -8,4 +8,7 @@ receivers:
   - name: dozorny
     webhook_configs:
       - url: http://dozorny:8080/webhook/alertmanager
-        send_resolved: false
+        send_resolved: true  # иначе Alertmanager не сообщит о повторном срабатывании раньше repeat_interval
+        http_config:
+          authorization:
+            credentials: stand-only-token  # тот же учебный секрет, что в docker-compose.yml

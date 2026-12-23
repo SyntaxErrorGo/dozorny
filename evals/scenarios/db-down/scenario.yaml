@@ -1,0 +1,9 @@
+title: База остановлена
+story: Контейнер базы упал. Сервис не может найти её по имени и отвечает 503.
+alert: ShopHighErrorRate
+expect:
+  cause_all:
+    - [баз, db, postgres]
+    - [подключ, недоступ, resolve, не найден, не отвеча, name or service, имя, имени, соедин]
+  evidence_any: ["failed to resolve host", "connection refused", "name or service not known"]
+  checks_any: ["Запущен ли контейнер базы", "Отвечает ли база на подключения"]

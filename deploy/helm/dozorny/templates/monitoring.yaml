@@ -1,0 +1,41 @@
+{{- if .Values.serviceMonitor.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ .Release.Name }}
+  labels: {{- include "dozorny.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels: {{- include "dozorny.labels" . | nindent 6 }}
+  endpoints:
+    - {port: http, path: /metrics, interval: 30s}
+{{- end }}
+{{- if .Values.alertmanagerConfig.enabled }}
+---
+# Получатель и маршрут для Alertmanager. Секрет вебхука берётся из того же секрета, что читает dozorny.
+apiVersion: monitoring.coreos.com/v1alpha1
+kind: AlertmanagerConfig
+metadata:
+  name: {{ .Release.Name }}
+  labels: {{- include "dozorny.labels" . | nindent 4 }}
+spec:
+  route:
+    receiver: dozorny
+    groupBy: {{ toJson .Values.alertmanagerConfig.groupBy }}
+    groupWait: {{ .Values.alertmanagerConfig.groupWait }}
+    groupInterval: {{ .Values.alertmanagerConfig.groupInterval }}
+    repeatInterval: {{ .Values.alertmanagerConfig.repeatInterval }}
+    {{- with .Values.alertmanagerConfig.matchers }}
+    matchers: {{- toYaml . | nindent 6 }}
+    {{- end }}
+  receivers:
+    - name: dozorny
+      webhookConfigs:
+        - url: http://{{ .Release.Name }}.{{ .Release.Namespace }}.svc:8080/webhook/alertmanager
+          # без этого Alertmanager не сообщит о повторном срабатывании раньше repeatInterval
+          sendResolved: true
+          httpConfig:
+            authorization:
+              type: Bearer
+              credentials: {name: {{ .Values.existingSecret }}, key: DOZORNY_TOKEN}
+{{- end }}
