@@ -1,6 +1,6 @@
 """Zabbix: приём проблем и источник данных.
 
-Ответы API в tests/data/zabbix записаны с настоящего Zabbix 7.0.33 на стенде в момент,
+Ответы API в tests/fixtures/zabbix записаны с настоящего Zabbix 7.0.33 на стенде в момент,
 когда там была остановлена база. Тело вебхука тоже взято из Zabbix как есть.
 """
 
@@ -21,7 +21,7 @@ from dozorny.api.app import create_app
 from dozorny.core.models import Alert
 from dozorny.wiring import Deps
 
-DATA = Path(__file__).parent / "data" / "zabbix"
+DATA = Path(__file__).parent / "fixtures" / "zabbix"
 START = datetime.fromtimestamp(1798046122, UTC)  # 17:15:22, за три минуты до проблемы
 END = datetime.fromtimestamp(1798046370, UTC)  # 17:19:30
 NOW = datetime(2026, 12, 23, 17, 18, 23, tzinfo=UTC)

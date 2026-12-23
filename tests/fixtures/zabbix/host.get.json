@@ -1,0 +1,11 @@
+{
+ "jsonrpc": "2.0",
+ "result": [
+  {
+   "hostid": "10683",
+   "host": "shop",
+   "name": "Сервис заказов shop"
+  }
+ ],
+ "id": 1
+}

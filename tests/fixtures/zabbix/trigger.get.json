@@ -1,0 +1,32 @@
+{
+ "jsonrpc": "2.0",
+ "result": [
+  {
+   "triggerid": "25228",
+   "description": "Сервис shop отвечает ошибками",
+   "expression": "avg(/shop/shop.errors.rate,1m)/(avg(/shop/shop.requests.rate,1m)+0.001)>0.2",
+   "comments": "Больше 20% запросов к shop заканчиваются ошибкой 5xx.",
+   "items": [
+    {
+     "itemid": "50743",
+     "name": "Запросов к shop в секунду",
+     "key_": "shop.requests.rate",
+     "value_type": "0",
+     "units": "",
+     "lastclock": "1798046442",
+     "lastvalue": "2.2006176220408755"
+    },
+    {
+     "itemid": "50744",
+     "name": "Ошибок 5xx у shop в секунду",
+     "key_": "shop.errors.rate",
+     "value_type": "0",
+     "units": "",
+     "lastclock": "1798046442",
+     "lastvalue": "2.2006176220408755"
+    }
+   ]
+  }
+ ],
+ "id": 1
+}

@@ -28,4 +28,5 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: docker build --target runtime -t dozorny .
-      - run: docker run --rm -v "$PWD/config.example.yaml:/app/config.yaml:ro" dozorny check-config
+      # секрет вебхука обязателен, без него сервис не стартует. Здесь он нужен только чтобы конфиг проверился
+      - run: docker run --rm -e DOZORNY_TOKEN=ci-check -v "$PWD/config.example.yaml:/app/config.yaml:ro" dozorny check-config
