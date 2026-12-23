@@ -1,0 +1,39 @@
+{
+  "alert": {
+    "name": "ShopHighErrorRate",
+    "status": "firing",
+    "labels": {
+      "alertname": "ShopHighErrorRate",
+      "job": "shop",
+      "severity": "critical"
+    },
+    "annotations": {
+      "summary": "Больше 20% запросов к shop заканчиваются ошибкой 5xx"
+    },
+    "starts_at": "2026-12-22T20:55:05.476000+00:00",
+    "fingerprint": "fd05c796fb43c9f1"
+  },
+  "window_start": "2026-12-22T20:52:05.476000+00:00",
+  "window_end": "2026-12-22T20:55:10.490174+00:00",
+  "evidence": [
+    {
+      "source": "prometheus",
+      "title": "Метрики за окно (время в UTC)",
+      "text": "Доля ошибок 5xx: в начале 0, минимум 0, максимум 0.754 в 20:55:05, сейчас 0.754\nЗапросов в секунду: в начале 4.455, минимум 4.436, максимум 4.509 в 20:55:05, сейчас 4.509\nВремя ответа p95, секунды: в начале 0.04678, минимум 0.04237, максимум 0.04701 в 20:53:35, сейчас 0.04237\nСервис отвечает Prometheus (1 да, 0 нет) (instance=shop:8000,job=shop): всё время ровно 1",
+      "stats": {
+        "series": 4
+      },
+      "ok": true
+    },
+    {
+      "source": "opensearch",
+      "title": "Логи за окно, свёрнутые в шаблоны (время в UTC)",
+      "text": "Всего строк за окно: 823, разобрано последних 823, разных шаблонов: 2, показано 2.\nx220  20:54:20..20:55:08  [ОШИБКА; НОВОЕ, до этого в окне не встречалось]\n    order 248654 failed: OperationalError: connection failed: connection to server at \"172.23.0.6\", port 5432 failed: FATAL:  remaining connection slots are reserved for roles with the SUPERUSER attribute\nx603  20:52:05..20:54:20\n    order 806246 created in 7 ms",
+      "stats": {
+        "lines": 823,
+        "templates": 2
+      },
+      "ok": true
+    }
+  ]
+}

@@ -1,0 +1,55 @@
+{
+  "alert": {
+    "name": "Сервис shop отвечает ошибками",
+    "status": "firing",
+    "labels": {
+      "service": "shop",
+      "alertname": "Сервис shop отвечает ошибками",
+      "source": "zabbix",
+      "host": "shop",
+      "host_id": "10683",
+      "trigger_id": "25228",
+      "event_id": "32",
+      "severity": "high"
+    },
+    "annotations": {
+      "summary": "Сервис shop отвечает ошибками",
+      "host_name": "Сервис заказов shop",
+      "opdata": "2.2006526561407771, 2.2006526561407771"
+    },
+    "starts_at": "2026-12-23T17:37:12.656603+00:00",
+    "fingerprint": "zabbix:25228:shop"
+  },
+  "window_start": "2026-12-23T17:34:12.656603+00:00",
+  "window_end": "2026-12-23T17:37:12.665588+00:00",
+  "evidence": [
+    {
+      "source": "zabbix",
+      "title": "Zabbix: метрики хоста за окно (время в UTC)",
+      "text": "Хост shop (Сервис заказов shop).\nТриггер из алерта: Сервис shop отвечает ошибками\n  условие срабатывания: avg(/shop/shop.errors.rate,1m)/(avg(/shop/shop.requests.rate,1m)+0.001)>0.2\n  описание от того, кто его настроил: Больше 20% запросов к shop заканчиваются ошибкой 5xx.\nМетрики триггера из алерта:\n  Запросов к shop в секунду [shop.requests.rate]: в начале 4.4, минимум 2.201, максимум 4.599 в 17:34:42, сейчас 2.201; самое резкое изменение: с 3.4 до 2.201 в 17:37:12\n  Ошибок 5xx у shop в секунду [shop.errors.rate]: в начале 0, минимум 0, максимум 3.4 в 17:37:02, сейчас 2.201; самое резкое изменение: с 0.3001 до 3.4 в 17:37:02\nДругие метрики хоста:\n  База db отвечает по сети (1 да, 0 нет) [net.tcp.service[tcp,db,5432]]: в начале 1, минимум 0, максимум 1 в 17:34:15, сейчас 0; самое резкое изменение: с 1 до 0 в 17:36:55\n  Сервис shop отвечает по сети (1 да, 0 нет) [net.tcp.service[tcp,shop,8000]]: всё время ровно 1",
+      "stats": {
+        "items": 4
+      },
+      "ok": true
+    },
+    {
+      "source": "zabbix",
+      "title": "Zabbix: проблемы рядом (время в UTC)",
+      "text": "Загорелись за окно:\n  17:37:12 high shop: Сервис shop отвечает ошибками (это разбираемый алерт)",
+      "stats": {
+        "problems": 1
+      },
+      "ok": true
+    },
+    {
+      "source": "opensearch",
+      "title": "Логи за окно, свёрнутые в шаблоны (время в UTC)",
+      "text": "Всего строк за окно: 733, разобрано последних 733, разных шаблонов: 3, показано 3.\nx58  17:36:52..17:37:12  [ОШИБКА; НОВОЕ, до этого в окне не встречалось]\n    order 265494 failed: OperationalError: failed to resolve host 'db': [Errno -2] Name or service not known\nx1  17:36:52..17:36:52  [ОШИБКА; НОВОЕ, до этого в окне не встречалось]\n    order 270960 failed: ConnectionTimeout: connection timeout expired\nx674  17:34:12..17:36:49\n    order 163156 created in 22 ms",
+      "stats": {
+        "lines": 733,
+        "templates": 3
+      },
+      "ok": true
+    }
+  ]
+}

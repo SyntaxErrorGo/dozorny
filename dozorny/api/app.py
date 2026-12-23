@@ -3,43 +3,65 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import hmac
 import logging
-from typing import Any
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime
+from typing import Any, Literal
 
-from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, generate_latest
+from pydantic import BaseModel, Field
 
-from ..core.models import Alert
-from ..core.pipeline import investigate
-from ..core.policy import Cooldown
 from ..wiring import Deps
+from .ui import mount_ui
 
 log = logging.getLogger("dozorny")
 
 WEBHOOKS = Counter("dozorny_webhook_alerts_total", "Алерты из вебхука", ["intake", "decision"])
+DENIED = Counter("dozorny_auth_denied_total", "Запросы без верного секрета")
+
+
+class FeedbackIn(BaseModel):
+    verdict: Literal["correct", "partial", "wrong"]
+    comment: str = Field(default="", max_length=2000)
+    author: str = Field(default="", max_length=100)
 
 
 def create_app(deps: Deps) -> FastAPI:
-    app = FastAPI(title="dozorny")
-    cooldown = Cooldown(deps.cooldown_min)
-    queue = asyncio.Semaphore(1)  # модель на CPU тянет один разбор за раз
-    tasks: set[asyncio.Task[None]] = set()
+    worker = deps.worker
 
-    async def run(alert: Alert) -> None:
-        async with queue:
-            try:
-                await investigate(
-                    alert,
-                    collectors=deps.collectors,
-                    reasoner=deps.reasoner,
-                    notifiers=deps.notifiers,
-                    before=deps.before,
-                    after=deps.after,
-                )
-            except Exception:
-                log.exception("расследование %s упало", alert.name)
+    @contextlib.asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        task = asyncio.create_task(worker.run_forever())
+        survey = asyncio.create_task(_survey())  # осмотр при старте не задерживает приём алертов
+        try:
+            yield
+        finally:
+            survey.cancel()
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
 
-    @app.post("/webhook/{intake}", status_code=202)
+    app = FastAPI(title="dozorny", lifespan=lifespan)
+
+    async def _survey() -> None:
+        try:
+            await deps.refresh_map()
+        except Exception:
+            log.exception("осмотр системы при старте не удался")
+
+    def auth(request: Request) -> None:
+        if not deps.token:
+            return
+        header = request.headers.get("authorization", "")
+        given = header[7:] if header.lower().startswith("bearer ") else request.headers.get("x-dozorny-token", "")
+        if not hmac.compare_digest(given.encode(), deps.token.encode()):
+            DENIED.inc()
+            raise HTTPException(401, "нужен секрет: заголовок Authorization: Bearer или X-Dozorny-Token")
+
+    @app.post("/webhook/{intake}", status_code=202, dependencies=[Depends(auth)])
     async def webhook(intake: str, request: Request) -> dict[str, int]:
         adapter = deps.intakes.get(intake)
         if adapter is None:
@@ -49,28 +71,50 @@ def create_app(deps: Deps) -> FastAPI:
             raise HTTPException(400, "ожидается JSON-объект")
         accepted = 0
         for alert in adapter.parse(payload):
-            decision = cooldown.decide(alert)
+            decision = worker.submit(alert)  # алерт уже в базе, отвечаем сразу и модель не ждём
             WEBHOOKS.labels(intake, decision).inc()
-            if decision != "accepted":
-                continue
-            task = asyncio.create_task(run(alert))  # отвечаем сразу, отправитель не ждёт модель
-            tasks.add(task)
-            task.add_done_callback(tasks.discard)
-            accepted += 1
+            accepted += decision == "accepted"
         return {"accepted": accepted}
+
+    @app.get("/api/investigations", dependencies=[Depends(auth)])
+    async def investigations(limit: int = 50) -> list[dict[str, Any]]:
+        return worker.store.recent(max(1, min(limit, 500)))
+
+    @app.get("/api/investigations/{investigation_id}", dependencies=[Depends(auth)])
+    async def investigation(investigation_id: int) -> dict[str, Any]:
+        item = worker.store.get(investigation_id)
+        if item is None:
+            raise HTTPException(404, "такого расследования нет")
+        return item
+
+    @app.post("/api/investigations/{investigation_id}/feedback", status_code=201, dependencies=[Depends(auth)])
+    async def feedback(investigation_id: int, body: FeedbackIn) -> dict[str, str]:
+        if not worker.store.add_feedback(investigation_id, body.verdict, body.comment, body.author, datetime.now(UTC)):
+            raise HTTPException(404, "такого расследования нет")
+        return {"status": "saved"}
+
+    @app.get("/api/map", dependencies=[Depends(auth)])
+    async def system_map() -> dict[str, Any]:
+        data = worker.store.latest_map()
+        if data is None:
+            raise HTTPException(404, "карты системы ещё нет: осмотр не настроен или не выполнялся")
+        return data
 
     @app.get("/healthz")
     async def healthz() -> dict[str, Any]:
         return {
             "status": "ok",
             "intakes": sorted(deps.intakes),
-            "sources": [c.name for c in deps.collectors],
-            "notifiers": [n.name for n in deps.notifiers],
-            "model": deps.reasoner.model,
+            "sources": [c.name for c in worker.collectors],
+            "notifiers": [n.name for n in worker.notifiers],
+            "playbooks": [p.name for p in worker.playbooks],
+            "model": worker.reasoner.model,
+            "auth": bool(deps.token),
         }
 
     @app.get("/metrics")
     async def metrics() -> Response:
         return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
+    mount_ui(app, deps)
     return app

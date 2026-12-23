@@ -23,6 +23,8 @@ class LLM(_Strict):
     model: str
     api_key_env: str = "LLM_API_KEY"
     timeout_s: float = Field(default=600, gt=0)
+    # как просить у сервера строгий JSON: по схеме, просто JSON или никак
+    structured: Literal["json_schema", "json_object", "none"] = "json_schema"
 
 
 class Window(_Strict):
@@ -40,12 +42,44 @@ class Notify(_Strict):
     telegram: Telegram = Telegram()
 
 
+class Intake(_Strict):
+    token_env: str = "DOZORNY_TOKEN"
+    # вебхук и API без секрета. Только для закрытой сети, где чужой запрос исключён.
+    allow_anonymous: bool = False
+
+
+class Storage(_Strict):
+    path: str = "data/dozorny.db"
+    retention_days: float = Field(default=90, gt=0)
+
+
+class Check(_Strict):
+    title: str
+    command: str
+
+
+class Playbook(_Strict):
+    name: str
+    match: dict[str, str] = {}
+    context: str = ""
+    checks: list[Check] = []
+
+
+class Discovery(_Strict):
+    # Какие namespace агент осматривает сам, чтобы построить карту системы. Пусто: осмотра нет.
+    namespaces: list[str] = []
+
+
 class Config(_Strict):
     version: Literal[1] = 1
     llm: LLM
+    intake: Intake = Intake()
+    storage: Storage = Storage()
     window: Window = Window()
     cooldown_min: float = Field(default=10, ge=0)
     sources: list[dict[str, Any]] = Field(min_length=1)
+    playbooks: list[Playbook] = []
+    discovery: Discovery = Discovery()
     notify: Notify = Notify()
 
 

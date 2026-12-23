@@ -1,0 +1,104 @@
+{% extends "base.html" %}
+{% block title %}№{{ item.id }} {{ item.alert_name }}, dozorny{% endblock %}
+{% block body %}
+<main>
+  <p class="crumbs"><a href="/">Расследования</a> / №{{ item.id }}</p>
+  <h1>{{ item.alert_name }}</h1>
+  <div class="labels">
+    {% for key, value in item.alert.labels.items() if key != "alertname" %}<span>{{ key }}={{ value }}</span>{% endfor %}
+  </div>
+  <p class="when">
+    Сработал {{ item.alert.starts_at | stamp }} UTC{% if item.window_start %}, данные собраны за
+    {{ item.window_start | clock }} – {{ item.window_end | clock }}{% endif %}
+  </p>
+  {% if item.alert.annotations %}
+  <p class="muted">{% for value in item.alert.annotations.values() %}{{ value }} {% endfor %}</p>
+  {% endif %}
+
+  {% set d = item.diagnosis %}
+  {% if d %}
+  <section class="cause-block" aria-label="Вероятная причина">
+    <p class="said">{{ d.cause }}</p>
+    <p class="conf">Уверенность <span class="conf-{{ d.confidence }}">{{ d.confidence | confidence }}</span>{% if d.confidence_reason %}: {{ d.confidence_reason }}{% endif %}</p>
+  </section>
+
+  {% if d.evidence %}
+  <h2>Доказательства</h2>
+  <ul class="proof">
+    {% for c in d.evidence %}
+    <li class="{{ 'yes' if c.verified else 'no' }}">
+      <span class="stamp" aria-hidden="true">{{ '✓' if c.verified else '✗' }}</span>
+      <div>
+        <p class="claim">{{ c.claim }}</p>
+        {% if c.quote %}<blockquote>{{ c.quote }}</blockquote>{% endif %}
+        <p class="why">
+          {% if c.verified %}цитата найдена в собранных данных{% if c.note %}, {{ c.note }}{% endif %}
+          {% else %}{{ c.note or 'цитаты нет в собранных данных' }}{% endif %}
+        </p>
+      </div>
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+  {% else %}
+  <div class="notice">
+    <p><strong>{{ item.state }}</strong></p>
+    <p class="muted">{{ item.state_hint }}</p>
+  </div>
+  {% endif %}
+
+  {% if item.checks %}
+  <h2>Что проверить{% if item.playbook %}, плейбук {{ item.playbook }}{% endif %}</h2>
+  <ol class="checks">
+    {% for check in item.checks %}
+    <li>
+      <div class="title"><span>{{ check.title }}</span><button type="button" data-copy="{{ check.command }}">Скопировать</button></div>
+      <pre>{{ check.command }}</pre>
+    </li>
+    {% endfor %}
+  </ol>
+  {% endif %}
+
+  {% if item.evidence %}
+  <h2>Собранные данные</h2>
+  {% for ev in item.evidence %}
+  <details>
+    <summary>
+      {{ ev.title }}
+      {% if not ev.ok %}<span class="down">источник не ответил</span>
+      {% elif ev.stats %}<em>{% for key, value in ev.stats.items() %}{{ key | stat }} {{ value }}{% if not loop.last %}, {% endif %}{% endfor %}</em>{% endif %}
+    </summary>
+    <pre>{{ ev.text }}</pre>
+  </details>
+  {% endfor %}
+  {% endif %}
+
+  {% if item.report %}
+  <details>
+    <summary>Отчёт текстом, как он ушёл дежурному</summary>
+    <pre>{{ item.report }}</pre>
+  </details>
+  {% endif %}
+
+  {% if item.status == "done" %}
+  <h2>Причина названа верно?</h2>
+  {% if item.feedback %}
+  <ul class="history">
+    {% for f in item.feedback %}
+    <li><span class="verdict-{{ f.verdict }}">{{ f.verdict | verdict }}</span>{% if f.comment %}: {{ f.comment }}{% endif %} <span class="muted">{{ f.created_at | stamp }}</span></li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+  <form class="rate" method="post" action="/investigations/{{ item.id }}/feedback">
+    <button type="submit" name="verdict" value="correct">Верно</button>
+    <button type="submit" name="verdict" value="partial">Частично</button>
+    <button type="submit" name="verdict" value="wrong">Неверно</button>
+    <input type="text" name="comment" maxlength="2000" placeholder="Что было на самом деле" aria-label="Комментарий к оценке">
+  </form>
+  {% endif %}
+
+  <p class="meta">
+    {% if item.model %}модель {{ item.model }}{% endif %}{% if item.prompt_version %}, запрос {{ item.prompt_version }}{% endif %}{% if item.llm_seconds %}, ответ за {{ item.llm_seconds | round | int }} с{% endif %}{% if item.prompt_tokens %}, токены {{ item.prompt_tokens }}+{{ item.completion_tokens }}{% endif %}{% if item.masked is not none %}, замаскировано значений: {{ item.masked }}{% endif %}
+  </p>
+</main>
+{% endblock %}

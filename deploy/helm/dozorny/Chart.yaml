@@ -1,0 +1,7 @@
+apiVersion: v2
+name: dozorny
+description: Диагност алертов. Собирает метрики и логи вокруг алерта и пишет дежурному проверенный разбор.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+home: https://github.com/SyntaxErrorGo/dozorny

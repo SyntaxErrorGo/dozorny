@@ -9,3 +9,18 @@ groups:
         labels: {severity: critical}
         annotations:
           summary: "Больше 20% запросов к shop заканчиваются ошибкой 5xx"
+
+      - alert: ShopSlowResponses
+        expr: |
+          histogram_quantile(0.95, sum by (le, job) (rate(http_request_duration_seconds_bucket{job="shop"}[1m]))) > 1
+        for: 30s
+        labels: {severity: warning}
+        annotations:
+          summary: "95% запросов к shop отвечают дольше секунды"
+
+      - alert: ShopDown
+        expr: up{job="shop"} == 0
+        for: 30s
+        labels: {severity: critical}
+        annotations:
+          summary: "Prometheus не может опросить сервис shop"

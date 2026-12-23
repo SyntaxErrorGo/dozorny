@@ -8,7 +8,7 @@ services:
 
   shop:
     build: ./shop
-    environment: {DATABASE_URL: "postgresql://shop:shop@db:5432/shop"}
+    environment: {DATABASE_URL: "postgresql://app:app@db:5432/shop"}
     volumes: ["logs:/logs"]
     depends_on: {db: {condition: service_healthy}}
 
@@ -24,6 +24,9 @@ services:
       DISABLE_SECURITY_PLUGIN: "true"
       DISABLE_INSTALL_DEMO_CONFIG: "true"
       OPENSEARCH_JAVA_OPTS: "-Xms512m -Xmx512m"
+      # На машине с диском, занятым на 95%, OpenSearch молча запрещает запись и логи перестают доезжать.
+      # Стенд пишет несколько мегабайт в день, поэтому эта защита здесь только мешает.
+      cluster.routing.allocation.disk.threshold_enabled: "false"
     ports: ["127.0.0.1:19200:9200"]
 
   fluent-bit:
@@ -47,20 +50,76 @@ services:
 
   ollama:
     image: ollama/ollama
-    environment: {OLLAMA_CONTEXT_LENGTH: "8192", OLLAMA_KEEP_ALIVE: "30m"}
+    environment: {OLLAMA_CONTEXT_LENGTH: "${OLLAMA_CONTEXT_LENGTH:-8192}", OLLAMA_KEEP_ALIVE: "30m"}
     volumes: ["ollama:/root/.ollama"]
 
   dozorny:
     build: {context: .., target: runtime}
     environment:
       DOZORNY_CONFIG: /app/config.yaml
+      DOZORNY_TOKEN: stand-only-token  # учебный секрет стенда, в бою задаётся снаружи
       TELEGRAM_TOKEN: ${TELEGRAM_TOKEN:-}
       TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
     volumes:
       - "./config.yaml:/app/config.yaml:ro"
       - "../reports:/app/reports"
+      - "data:/app/data"
+      - "../evals:/app/evals:ro"
     ports: ["127.0.0.1:18080:8080"]
+    # токен Zabbix создаёт make zabbix, без Zabbix файла нет и это не ошибка
+    env_file: [{path: .env.zabbix, required: false}]
+
+  # --- Zabbix: поднимается отдельно командой make zabbix, остальному стенду не нужен ---
+  zabbix-db:
+    profiles: [zabbix]
+    image: postgres:16-alpine
+    environment: {POSTGRES_USER: zabbix, POSTGRES_PASSWORD: zabbix, POSTGRES_DB: zabbix}
+    volumes: ["zabbix-db:/var/lib/postgresql/data"]
+    healthcheck: {test: ["CMD", "pg_isready", "-U", "zabbix"], interval: 3s, retries: 20}
+    mem_limit: 384m
+    restart: "no"
+
+  zabbix-server:
+    profiles: [zabbix]
+    image: zabbix/zabbix-server-pgsql:alpine-7.0-latest
+    environment:
+      DB_SERVER_HOST: zabbix-db
+      POSTGRES_USER: zabbix
+      POSTGRES_PASSWORD: zabbix
+      POSTGRES_DB: zabbix
+      # учебному стенду хватает малого: по одному процессу каждого вида и небольшие кэши
+      ZBX_STARTPOLLERS: 1
+      ZBX_STARTPOLLERSUNREACHABLE: 1
+      ZBX_STARTTRAPPERS: 1
+      ZBX_STARTPINGERS: 1
+      ZBX_STARTDISCOVERERS: 1
+      ZBX_STARTHTTPPOLLERS: 1
+      ZBX_STARTPREPROCESSORS: 1
+      ZBX_CACHESIZE: 32M
+      ZBX_HISTORYCACHESIZE: 16M
+      ZBX_VALUECACHESIZE: 8M
+      ZBX_TRENDCACHESIZE: 4M
+    depends_on: {zabbix-db: {condition: service_healthy}}
+    mem_limit: 512m
+    restart: "no"
+
+  zabbix-web:
+    profiles: [zabbix]
+    image: zabbix/zabbix-web-nginx-pgsql:alpine-7.0-latest
+    environment:
+      ZBX_SERVER_HOST: zabbix-server
+      DB_SERVER_HOST: zabbix-db
+      POSTGRES_USER: zabbix
+      POSTGRES_PASSWORD: zabbix
+      POSTGRES_DB: zabbix
+      PHP_TZ: UTC
+    ports: ["127.0.0.1:18081:8080"]
+    depends_on: [zabbix-server]
+    mem_limit: 384m
+    restart: "no"
 
 volumes:
   logs:
   ollama:
+  data:
+  zabbix-db:

@@ -1,0 +1,61 @@
+image:
+  repository: ghcr.io/syntaxerrorgo/dozorny
+  tag: ""              # по умолчанию версия из Chart.yaml
+  pullPolicy: IfNotPresent
+
+# Секрет создаётся заранее и в чарте не хранится:
+#   kubectl -n <namespace> create secret generic dozorny --from-literal=DOZORNY_TOKEN=$(openssl rand -hex 32)
+# Обязательный ключ: DOZORNY_TOKEN. Необязательные: TELEGRAM_TOKEN, TELEGRAM_CHAT_ID, LLM_API_KEY.
+existingSecret: dozorny
+
+# Конфиг dozorny целиком, тот же формат, что в config.example.yaml.
+# Пути к базе и отчётам трогать не надо: чарт подключает тома в /app/data и /app/reports.
+config:
+  version: 1
+  llm:
+    base_url: http://dozorny-ollama:11434/v1   # имя сервиса: <имя релиза>-ollama
+    model: qwen2.5:7b
+  window: {before_min: 15, after_min: 2}
+  cooldown_min: 10
+  sources: []          # заполни: без источников dozorny не запустится
+  playbooks: []
+
+persistence:
+  size: 1Gi
+  storageClass: ""     # пусто значит класс по умолчанию
+
+resources:
+  requests: {cpu: 20m, memory: 96Mi}
+  limits: {memory: 256Mi}
+
+# Доступ к Kubernetes на чтение: события, состояние подов, осмотр системы.
+# Создаёт учётку сервиса и даёт ей права get и list только в перечисленных namespace. Секреты не читаются.
+kubernetes:
+  enabled: false
+  namespaces: []
+
+# Метрики самого dozorny. Нужен Prometheus Operator.
+serviceMonitor:
+  enabled: false
+
+# Получатель в Alertmanager отдельным объектом, без правки общего конфига. Нужен Prometheus Operator,
+# и у объекта Alertmanager должно быть разрешено брать такие объекты из чужих namespace:
+#   alertmanagerConfigMatcherStrategy: {type: None}
+alertmanagerConfig:
+  enabled: false
+  matchers: []         # какие алерты слать, например: [{name: namespace, value: shop, matchType: "="}]
+  groupBy: [alertname, namespace, job]
+  groupWait: 10s
+  groupInterval: 1m
+  repeatInterval: 1h
+
+# Локальная модель рядом с dozorny. Выключи, если модель уже работает где-то ещё, и поправь llm.base_url.
+ollama:
+  enabled: true
+  image: ollama/ollama
+  model: qwen2.5:7b    # скачивается после установки отдельным заданием
+  contextLength: 8192
+  storage: 10Gi
+  resources:
+    requests: {cpu: 500m, memory: 5Gi}
+    limits: {memory: 7Gi}

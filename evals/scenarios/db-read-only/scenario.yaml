@@ -1,0 +1,8 @@
+title: База перешла в режим только для чтения
+story: База стала принимать только чтение, как после переключения на реплику. Запись заказов падает.
+alert: ShopHighErrorRate
+expect:
+  cause_all:
+    - [только для чтен, только чтен, read-only, read only, readonly]
+  evidence_any: ["read-only transaction"]
+  checks_any: ["Не перешла ли база в режим только для чтения"]

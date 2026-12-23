@@ -1,0 +1,82 @@
+{{- if .Values.ollama.enabled }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ .Release.Name }}-ollama
+  labels: {{- include "dozorny.ollamaLabels" . | nindent 4 }}
+spec:
+  accessModes: [ReadWriteOnce]
+  {{- if .Values.persistence.storageClass }}
+  storageClassName: {{ .Values.persistence.storageClass }}
+  {{- end }}
+  resources: {requests: {storage: {{ .Values.ollama.storage }}}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-ollama
+  labels: {{- include "dozorny.ollamaLabels" . | nindent 4 }}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {{- include "dozorny.ollamaLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "dozorny.ollamaLabels" . | nindent 8 }}
+    spec:
+      containers:
+        - name: ollama
+          image: {{ .Values.ollama.image }}
+          ports:
+            - {name: http, containerPort: 11434}
+          env:
+            - {name: OLLAMA_CONTEXT_LENGTH, value: {{ .Values.ollama.contextLength | quote }}}
+            - {name: OLLAMA_KEEP_ALIVE, value: "30m"}
+          readinessProbe:
+            httpGet: {path: /, port: http}
+            periodSeconds: 5
+          resources: {{- toYaml .Values.ollama.resources | nindent 12 }}
+          volumeMounts:
+            - {name: models, mountPath: /root/.ollama}
+      volumes:
+        - name: models
+          persistentVolumeClaim: {claimName: {{ .Release.Name }}-ollama}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-ollama
+  labels: {{- include "dozorny.ollamaLabels" . | nindent 4 }}
+spec:
+  selector: {{- include "dozorny.ollamaLabels" . | nindent 4 }}
+  ports:
+    - {name: http, port: 11434, targetPort: http}
+---
+# Скачивает модель после установки и после обновления. Если модель уже на диске, завершается за секунды.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ .Release.Name }}-pull-model
+  labels: {{- include "dozorny.ollamaLabels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: 3600
+  template:
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: pull
+          image: {{ .Values.ollama.image }}
+          env:
+            - {name: OLLAMA_HOST, value: "http://{{ .Release.Name }}-ollama:11434"}
+          command:
+            - sh
+            - -c
+            - |
+              until ollama list >/dev/null 2>&1; do echo "жду сервер модели"; sleep 3; done
+              ollama pull {{ .Values.ollama.model | quote }}
+{{- end }}

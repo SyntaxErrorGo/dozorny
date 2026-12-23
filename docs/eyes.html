@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>dozor: варианты глаза</title>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;700&display=swap" rel="stylesheet">
+<style>
+  :root { --red: #ff2a1a; --text: #ff4d3d; --soft: #d9392b; --mono: "JetBrains Mono", "JetBrainsMono Nerd Font", ui-monospace, "DejaVu Sans Mono", monospace; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #000; color: var(--soft); font: 14px/1.55 var(--mono); }
+  header { padding: 28px clamp(16px, 3vw, 40px) 8px; max-width: 70ch; }
+  h1 { margin: 0 0 8px; font-size: 1.4rem; font-weight: 300; color: var(--text); }
+  header p { margin: 0; }
+  main { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 560px), 1fr)); gap: 28px clamp(16px, 2vw, 28px); padding: 24px clamp(16px, 3vw, 40px) 48px; }
+  figure { margin: 0; }
+  iframe { display: block; width: 100%; aspect-ratio: 16 / 9; border: 1px solid #2a0705; background: #000; }
+  figcaption { padding-top: 10px; display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: baseline; }
+  figcaption b { color: var(--text); font-weight: 700; }
+  figcaption span { flex: 1 1 30ch; }
+  a { color: var(--text); text-underline-offset: 3px; }
+  a:focus-visible { outline: 2px solid var(--red); outline-offset: 3px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Варианты глаза</h1>
+  <p>Все шесть живые: следят за курсором и находят ошибки в логах. Ссылка под каждым открывает его на весь экран вместе с текстом.</p>
+</header>
+<main id="grid"></main>
+<script>
+  const EYES = [
+    ['base', 'Хищный со щелью', 'Острые веки, вертикальный зрачок. Тот, что был «без ресниц».'],
+    ['round', 'Хищный с круглым зрачком', 'Те же веки, но маленький круглый зрачок. Ближе к птице, чем к змее.'],
+    ['veins', 'С прожилками', 'Хищный со щелью, в склере тонкие извилистые линии. Самый плотный по фактуре.'],
+    ['lens', 'Объектив', 'Спокойные веки, вместо радужки лепестки диафрагмы. Глаз-камера.'],
+    ['radar', 'Радар', 'Без век: круглая оправа, кольца, перекрестие и вращающийся луч. Ближе всего к теме мониторинга.'],
+    ['rhomb', 'Ромб', 'Веки прямыми линиями, щель. Больше знак, чем глаз.'],
+  ];
+  const grid = document.getElementById('grid');
+  for (const [id, name, text] of EYES) {
+    const f = document.createElement('figure');
+    f.innerHTML = `<iframe loading="lazy" title="${name}" src="index.html?eye=${id}&bare=1"></iframe>
+      <figcaption><b>${name}</b><span>${text}</span><a href="index.html?eye=${id}">На весь экран</a></figcaption>`;
+    grid.appendChild(f);
+  }
+</script>
+</body>
+</html>

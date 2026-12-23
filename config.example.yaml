@@ -1,10 +1,21 @@
 version: 1
+
 # Любой сервер с OpenAI-совместимым API: Ollama, vLLM, llama.cpp, шлюз к YandexGPT.
 llm:
   base_url: http://localhost:11434/v1
   model: qwen2.5:3b
   api_key_env: LLM_API_KEY   # имя переменной окружения, для Ollama ключ не нужен
   timeout_s: 600
+  structured: json_schema    # если сервер не умеет: json_object или none
+
+# Вебхук и API принимают запросы только с секретом из этой переменной окружения.
+intake:
+  token_env: DOZORNY_TOKEN
+
+# Один файл базы. В нём очередь, история расследований и оценки.
+storage:
+  path: data/dozorny.db
+  retention_days: 90
 
 # Сколько минут до и после срабатывания алерта забирать из источников.
 window:
@@ -15,19 +26,77 @@ window:
 cooldown_min: 10
 
 # В expr и filter подставляются метки алерта: $job, $instance и любые другие.
+# Запрос или фильтр выполняется, только если у алерта есть все упомянутые в нём метки.
 sources:
   - type: prometheus
     url: http://localhost:9090
     queries:
       - name: Доля ошибок 5xx
         expr: 'sum(rate(http_requests_total{job="$job",status=~"5.."}[1m])) / sum(rate(http_requests_total{job="$job"}[1m]))'
+      - name: Запросов в секунду
+        expr: 'sum(rate(http_requests_total{job="$job"}[1m]))'
+      - name: Время ответа p95, секунды
+        expr: 'histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{job="$job"}[1m])))'
+      - name: Сервис отвечает Prometheus (1 да, 0 нет)
+        expr: 'up{job="$job"}'
   - type: opensearch
     url: http://localhost:9200
     index: "logs-*"
     time_field: "@timestamp"
-    message_field: msg
+    message_field: msg          # можно списком, возьмётся первое непустое: [msg, message, log]
     level_field: level
     filter: 'service:"$job"'
+
+# Zabbix как источник: история метрик хоста из алерта и проблемы, загоревшиеся рядом.
+# Токен API учётки с правом только на чтение кладётся в переменную окружения.
+# Чтобы Zabbix присылал проблемы, импортируй способ оповещения из deploy/zabbix.
+#   - type: zabbix
+#     url: http://zabbix.example.local
+#     token_env: ZABBIX_TOKEN
+#     items: ["system.cpu.util*", "vm.memory.*", "vfs.fs.size*"]   # что показать рядом с метриками триггера
+
+# Для Kubernetes есть ещё источник событий и состояния подов:
+#   - type: kubernetes
+# и осмотр системы, который строит карту сервисов сам:
+# discovery:
+#   namespaces: [shop]
+
+# Плейбук говорит модели, что это за система, и даёт список проверок.
+# Модель не сочиняет команды: она только выбирает из этого списка.
+# Берётся первый плейбук, у которого совпали все метки из match. Плейбук без match подходит всем.
+playbooks:
+  - name: shop
+    match: {job: shop}
+    context: >
+      Сервис shop принимает заказы и на каждый запрос пишет строку в PostgreSQL.
+      Всё запущено в docker compose: сервис shop, база в контейнере db (порт 5432, база shop, таблица orders, сервис ходит под ролью app).
+      Kubernetes здесь нет.
+    checks:
+      - title: Запущен ли контейнер сервиса
+        command: docker compose ps shop
+      - title: Запущен ли контейнер базы
+        command: docker compose ps db
+      - title: Отвечает ли база на подключения
+        command: docker compose exec db pg_isready -U shop
+      - title: Последние строки лога базы
+        command: docker compose logs --tail 50 db
+      - title: Долгие запросы и ожидания блокировок в базе
+        command: >-
+          docker compose exec db psql -U shop -c "SELECT pid, state, wait_event_type, now() - query_start AS age,
+          left(query, 80) FROM pg_stat_activity WHERE state <> 'idle' ORDER BY age DESC"
+      - title: Сколько соединений открыто и кем
+        command: >-
+          docker compose exec db psql -U shop -c "SELECT usename, state, count(*) FROM pg_stat_activity
+          GROUP BY 1, 2 ORDER BY 3 DESC"
+      - title: Какие таблицы есть в базе
+        command: docker compose exec db psql -U shop -c "\\dt"
+      - title: Не перешла ли база в режим только для чтения
+        command: >-
+          docker compose exec db psql -U shop -c "SHOW default_transaction_read_only" -c "SELECT pg_is_in_recovery()"
+      - title: Последние ошибки самого сервиса
+        command: docker compose logs --tail 50 shop
+      - title: Хватает ли места на диске
+        command: df -h
 
 notify:
   reports_dir: reports

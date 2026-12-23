@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>{% block title %}dozorny{% endblock %}</title>
+<link rel="stylesheet" href="/static/ui.css">
+</head>
+<body>
+<div class="page">
+  {% if nav %}
+  <header class="top">
+    <a class="mark" href="/">◉ <span>dozorny</span></a>
+    <nav aria-label="Разделы">
+      <a href="/" {% if nav == "feed" %}aria-current="page"{% endif %}>Расследования</a>
+      <a href="/map" {% if nav == "map" %}aria-current="page"{% endif %}>Карта системы</a>
+    </nav>
+    {% if auth %}
+    <form method="post" action="/logout"><button class="quiet" type="submit">Выйти</button></form>
+    {% endif %}
+  </header>
+  {% endif %}
+  {% block body %}{% endblock %}
+</div>
+<script src="/static/ui.js"></script>
+</body>
+</html>

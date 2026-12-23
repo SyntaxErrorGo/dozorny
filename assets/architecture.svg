@@ -1,0 +1,114 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 640" width="1200" height="640" role="img" aria-labelledby="t d">
+  <title id="t">Как dozorny подключается к системе</title>
+  <desc id="d">Слева система заказчика: сервисы и экспортеры отдают метрики в Prometheus, логи подов идут через Fluent Bit в OpenSearch, состояние кластера доступно через Kubernetes API. Prometheus поднимает алерт в Alertmanager. Справа dozorny: получает алерт по вебхуку, читает данные из трёх хранилищ, сжимает и маскирует их, спрашивает локальную модель, проверяет её ответ и отдаёт отчёт дежурному.</desc>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#a39088"/></marker>
+    <marker id="r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#ff3b2b"/></marker>
+    <style>
+      text { font-family: "JetBrains Mono", "DejaVu Sans Mono", Menlo, Consolas, monospace; }
+      .zone { fill: none; stroke: #2b1c19; stroke-width: 1.5; }
+      .zt { font-size: 13px; fill: #a39088; }
+      .box { fill: #110b0a; stroke: #4a2e29; stroke-width: 1.5; }
+      .hot { fill: #110b0a; stroke: #ff3b2b; stroke-width: 1.5; }
+      .t { font-size: 14px; font-weight: 700; fill: #ece2dc; }
+      .s { font-size: 11.5px; fill: #a39088; }
+      .l { font-size: 11.5px; fill: #a39088; }
+      .lr { font-size: 11.5px; fill: #ff3b2b; }
+      .flow { stroke: #a39088; stroke-width: 1.5; fill: none; }
+      .read { stroke: #a39088; stroke-width: 1.5; fill: none; stroke-dasharray: 6 5; }
+      .alarm { stroke: #ff3b2b; stroke-width: 2; fill: none; }
+    </style>
+  </defs>
+  <rect width="1200" height="640" fill="#050303"/>
+
+  <rect class="zone" x="24" y="24" width="612" height="592"/>
+  <text class="zt" x="44" y="50">система заказчика: dozorny в ней ничего не меняет</text>
+  <rect class="zone" x="700" y="24" width="476" height="592"/>
+  <text class="zt" x="720" y="50">dozorny</text>
+
+  <rect class="box" x="48" y="190" width="230" height="64"/>
+  <text class="t" x="62" y="217">Сервисы и экспортеры</text>
+  <text class="s" x="62" y="238">приложение, база, очередь</text>
+
+  <rect class="box" x="48" y="340" width="230" height="64"/>
+  <text class="t" x="62" y="367">Логи подов</text>
+  <text class="s" x="62" y="388">всё, что пишут контейнеры</text>
+
+  <rect class="box" x="48" y="490" width="230" height="64"/>
+  <text class="t" x="62" y="517">Состояние кластера</text>
+  <text class="s" x="62" y="538">поды, деплойменты, события</text>
+
+  <rect class="hot" x="382" y="70" width="230" height="64"/>
+  <text class="t" x="396" y="97">Alertmanager</text>
+  <text class="s" x="396" y="118">маршруты и повторы алертов</text>
+
+  <rect class="box" x="382" y="190" width="230" height="64"/>
+  <text class="t" x="396" y="217">Prometheus</text>
+  <text class="s" x="396" y="238">метрики и правила алертов</text>
+
+  <rect class="box" x="382" y="340" width="230" height="64"/>
+  <text class="t" x="396" y="367">OpenSearch</text>
+  <text class="s" x="396" y="388">хранилище логов</text>
+
+  <rect class="box" x="382" y="490" width="230" height="64"/>
+  <text class="t" x="396" y="517">Kubernetes API</text>
+  <text class="s" x="396" y="538">учётка только на чтение</text>
+
+  <path class="flow" d="M278 222H380" marker-end="url(#a)"/>
+  <text class="l" x="330" y="212" text-anchor="middle">/metrics</text>
+  <path class="flow" d="M278 372H380" marker-end="url(#a)"/>
+  <text class="l" x="330" y="362" text-anchor="middle">Fluent Bit</text>
+  <path class="flow" d="M278 522H380" marker-end="url(#a)"/>
+
+  <path class="alarm" d="M497 190V136" marker-end="url(#r)"/>
+  <text class="lr" x="509" y="168">правило сработало</text>
+
+  <path class="alarm" d="M612 102H722" marker-end="url(#r)"/>
+  <text class="lr" x="667" y="92" text-anchor="middle">алерт</text>
+
+  <path class="read" d="M612 222H722" marker-end="url(#a)"/>
+  <path class="read" d="M612 372H722" marker-end="url(#a)"/>
+  <path class="read" d="M612 522H722" marker-end="url(#a)"/>
+  <text class="l" x="667" y="362" text-anchor="middle">только чтение</text>
+
+  <rect class="hot" x="724" y="70" width="200" height="64"/>
+  <text class="t" x="738" y="97">Вебхук и очередь</text>
+  <text class="s" x="738" y="118">алерт сразу в базе</text>
+
+  <rect class="box" x="724" y="190" width="200" height="364"/>
+  <text class="t" x="738" y="217">Сбор данных</text>
+  <text class="s" x="738" y="238">за 10-15 минут до алерта</text>
+  <text class="s" x="738" y="367">запрос выполняется,</text>
+  <text class="s" x="738" y="384">только если у алерта</text>
+  <text class="s" x="738" y="401">есть нужные метки</text>
+  <text class="s" x="738" y="517">события, реплики,</text>
+  <text class="s" x="738" y="534">проблемные контейнеры</text>
+
+  <path class="flow" d="M824 134V188" marker-end="url(#a)"/>
+
+  <rect class="box" x="952" y="190" width="208" height="60"/>
+  <text class="t" x="966" y="215">Сжатие и маскирование</text>
+  <text class="s" x="966" y="236">секреты не уходят в модель</text>
+
+  <rect class="box" x="952" y="278" width="208" height="60"/>
+  <text class="t" x="966" y="303">Локальная модель</text>
+  <text class="s" x="966" y="324">причина и цитаты, в JSON</text>
+
+  <rect class="hot" x="952" y="366" width="208" height="60"/>
+  <text class="t" x="966" y="391">Проверка ответа</text>
+  <text class="s" x="966" y="412">выдуманные цитаты помечены</text>
+
+  <rect class="box" x="952" y="454" width="208" height="60"/>
+  <text class="t" x="966" y="479">Отчёт дежурному</text>
+  <text class="s" x="966" y="500">Telegram и веб-интерфейс</text>
+
+  <rect class="box" x="952" y="542" width="208" height="60"/>
+  <text class="t" x="966" y="567">Оценка дежурного</text>
+  <text class="s" x="966" y="588">верно, частично, неверно</text>
+
+  <path class="flow" d="M924 220H950" marker-end="url(#a)"/>
+  <path class="flow" d="M1056 250V276" marker-end="url(#a)"/>
+  <path class="flow" d="M1056 338V364" marker-end="url(#a)"/>
+  <path class="flow" d="M1056 426V452" marker-end="url(#a)"/>
+  <path class="flow" d="M1056 514V540" marker-end="url(#a)"/>
+</svg>

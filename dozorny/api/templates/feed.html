@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block title %}Расследования dozorny{% endblock %}
+{% block body %}
+<main>
+  <h1>Расследования</h1>
+  <p class="lead">Каждый алерт, который пришёл из мониторинга, и что по нему удалось выяснить.</p>
+
+  {% if not items %}
+  <p class="empty">Расследований пока нет. Они появятся здесь, как только мониторинг пришлёт первый алерт на
+    <span class="mono">/webhook/alertmanager</span>.</p>
+  {% else %}
+  <div class="feed">
+    {% for i in items %}
+    <a class="row" href="/investigations/{{ i.id }}">
+      <time datetime="{{ i.created_at }}">{{ i.created_at | stamp }}</time>
+      <div>
+        <div class="what">{{ i.alert_name }}{% if i.subject %} <em>{{ i.subject }}</em>{% endif %}</div>
+        {% if i.cause %}
+        <div class="cause">{{ i.cause }}</div>
+        {% else %}
+        <div class="cause none">{{ i.state }}</div>
+        {% endif %}
+      </div>
+      <div class="side">
+        {% if i.quotes_total %}
+        <div class="tally" title="Цитаты модели: найдены в данных и не найдены">
+          <span class="ok">{{ i.quotes_verified }} ✓</span>
+          {% if i.quotes_total - i.quotes_verified %}<span class="bad">{{ i.quotes_total - i.quotes_verified }} ✗</span>{% endif %}
+        </div>
+        {% endif %}
+        {% if i.confidence %}<div class="conf-{{ i.confidence }}">уверенность {{ i.confidence | confidence }}</div>{% endif %}
+        <div class="verdict-{{ i.verdict or 'none' }}">{{ i.verdict | verdict }}</div>
+      </div>
+    </a>
+    {% endfor %}
+  </div>
+  {% endif %}
+</main>
+{% endblock %}

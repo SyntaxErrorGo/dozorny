@@ -1,0 +1,53 @@
+version: 1
+
+llm:
+  base_url: http://ollama:11434/v1
+  # qwen2.5:7b точнее и требует около 5 ГБ памяти. qwen2.5:3b хватит 2,5 ГБ, но она чаще ошибается.
+  model: qwen2.5:7b
+
+window:
+  before_min: 15
+  after_min: 2
+
+cooldown_min: 10
+
+# Впиши адреса своих систем. В expr и filter подставляются метки алерта: $job, $instance и любые другие.
+sources:
+  - type: prometheus
+    url: http://prometheus:9090
+    queries:
+      - name: Сервис отвечает Prometheus (1 да, 0 нет)
+        expr: 'up{job="$job"}'
+      - name: Доля ошибок 5xx
+        expr: 'sum(rate(http_requests_total{job="$job",status=~"5.."}[1m])) / sum(rate(http_requests_total{job="$job"}[1m]))'
+  - type: opensearch
+    url: http://opensearch:9200
+    index: "logs-*"
+    time_field: "@timestamp"
+    message_field: message
+    level_field: level
+    filter: 'service:"$job"'
+
+  # Zabbix как источник: история метрик хоста из алерта и проблемы, загоревшиеся рядом.
+  # Токен API учётки с правом только на чтение кладётся в переменную окружения.
+  # Чтобы Zabbix присылал проблемы, импортируй способ оповещения из deploy/zabbix.
+  # - type: zabbix
+  #   url: http://zabbix.example.local
+  #   token_env: ZABBIX_TOKEN
+  #   items: ["system.cpu.util*", "vm.memory.*", "vfs.fs.size*"]   # что показать рядом с метриками триггера
+
+# Плейбук без match подходит любому алерту. Опиши свою систему и впиши команды, которые дежурный
+# на самом деле запускает. Отдельные плейбуки для отдельных сервисов ставь выше общего.
+playbooks:
+  - name: default
+    context: >
+      Опиши здесь, что это за система: где запущена, из каких частей состоит, от чего зависит.
+    checks:
+      - title: Запущен ли сервис
+        command: systemctl status имя-сервиса
+      - title: Последние строки лога сервиса
+        command: journalctl -u имя-сервиса -n 50 --no-pager
+      - title: Хватает ли места на диске
+        command: df -h
+      - title: Хватает ли памяти
+        command: free -h

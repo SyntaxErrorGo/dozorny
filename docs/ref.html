@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Примерка: картинка в символах</title>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
+<style>
+  :root { --red: #ff2a1a; --soft: #d9392b; --mono: "JetBrains Mono", "JetBrainsMono Nerd Font", ui-monospace, "DejaVu Sans Mono", monospace; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #000; color: var(--soft); font: 14px/1.5 var(--mono); }
+  header { padding: 16px 20px; display: flex; flex-wrap: wrap; gap: 14px 28px; align-items: center; border-bottom: 1px solid #2a0705; }
+  header p { margin: 0; flex: 1 1 320px; }
+  label { display: flex; gap: 8px; align-items: center; white-space: nowrap; }
+  input[type=range] { accent-color: var(--red); width: 150px; }
+  input[type=checkbox] { accent-color: var(--red); }
+  button { font: inherit; color: #000; background: var(--red); border: 0; padding: 7px 14px; cursor: pointer; }
+  button:focus-visible, input:focus-visible { outline: 2px solid var(--red); outline-offset: 3px; }
+  #stage { padding: 20px; min-height: 60vh; display: grid; place-items: center; }
+  #stage.over { outline: 2px dashed var(--red); outline-offset: -12px; }
+  canvas { max-width: 100%; height: auto; display: block; }
+  #hint { color: var(--soft); text-align: center; max-width: 44ch; }
+</style>
+</head>
+<body>
+<header>
+  <p>Вставь картинку из буфера (Ctrl+V), перетащи файл сюда или выбери его. Она отрисуется теми же символами, что и глаз на лендинге.</p>
+  <button id="pick" type="button">Выбрать файл</button>
+  <input id="file" type="file" accept="image/*" hidden>
+  <label>Ширина в символах <input id="cols" type="range" min="60" max="240" value="170"> <span id="colsv">170</span></label>
+  <label>Контраст <input id="gamma" type="range" min="40" max="250" value="100"></label>
+  <label><input id="inv" type="checkbox"> Перевернуть яркость</label>
+</header>
+<div id="stage">
+  <p id="hint">Здесь появится картинка в символах.</p>
+  <canvas id="out" hidden></canvas>
+</div>
+<script>
+(() => {
+  const RAMP = " .':-~=+*#%$@";
+  const FONT = getComputedStyle(document.documentElement).getPropertyValue('--mono');
+  const $ = (id) => document.getElementById(id);
+  const out = $('out'), ctx = out.getContext('2d');
+  let img = null;
+
+  function render() {
+    if (!img) return;
+    const cols = +$('cols').value;
+    $('colsv').textContent = cols;
+    const gamma = 100 / +$('gamma').value;
+    const inv = $('inv').checked;
+    const rows = Math.max(1, Math.round((cols * img.height) / img.width / 1.92));
+    const s = document.createElement('canvas');
+    s.width = cols; s.height = rows;
+    const sc = s.getContext('2d', { willReadFrequently: true });
+    sc.fillStyle = '#000';
+    sc.fillRect(0, 0, cols, rows);
+    sc.drawImage(img, 0, 0, cols, rows);
+    const d = sc.getImageData(0, 0, cols, rows).data;
+
+    const cw = 8, ch = 15, fs = cw / 0.6;
+    out.width = cols * cw; out.height = rows * ch;
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, out.width, out.height);
+    ctx.font = `700 ${fs}px ${FONT}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillStyle = '#ff2a1a';
+    const top = RAMP.length - 1;
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const o = (r * cols + c) * 4;
+        let b = Math.max(d[o], d[o + 1], d[o + 2]) / 255;
+        if (inv) b = 1 - b;
+        b = Math.pow(b, gamma);
+        const v = 52.9829189 * ((0.06711056 * c + 0.00583715 * r) % 1);
+        const li = Math.min(top, Math.floor(b * (top + 1) - 1 + (v - Math.floor(v))) + 1);
+        if (li <= 0) continue;
+        ctx.globalAlpha = Math.min(1, 0.3 + b * 0.9);
+        ctx.fillText(RAMP[li], c * cw + cw / 2, r * ch + ch / 2 + fs * 0.365);
+      }
+    }
+    ctx.globalAlpha = 1;
+    out.hidden = false;
+    $('hint').hidden = true;
+  }
+
+  function load(blob) {
+    if (!blob || !blob.type.startsWith('image/')) return;
+    const im = new Image();
+    im.onload = () => { img = im; (document.fonts ? document.fonts.ready : Promise.resolve()).then(render); };
+    im.src = URL.createObjectURL(blob);
+  }
+
+  $('pick').addEventListener('click', () => $('file').click());
+  $('file').addEventListener('change', (e) => load(e.target.files[0]));
+  for (const id of ['cols', 'gamma', 'inv']) $(id).addEventListener('input', render);
+  window.addEventListener('paste', (e) => {
+    for (const it of e.clipboardData.items) if (it.type.startsWith('image/')) load(it.getAsFile());
+  });
+  const stage = $('stage');
+  window.addEventListener('dragover', (e) => { e.preventDefault(); stage.classList.add('over'); });
+  window.addEventListener('dragleave', () => stage.classList.remove('over'));
+  window.addEventListener('drop', (e) => { e.preventDefault(); stage.classList.remove('over'); load(e.dataTransfer.files[0]); });
+})();
+</script>
+</body>
+</html>

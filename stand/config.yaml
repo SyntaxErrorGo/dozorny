@@ -1,12 +1,31 @@
 version: 1
+
+# Любой сервер с OpenAI-совместимым API: Ollama, vLLM, llama.cpp, шлюз к YandexGPT.
 llm:
   base_url: http://ollama:11434/v1
   model: qwen2.5:3b
+  api_key_env: LLM_API_KEY   # имя переменной окружения, для Ollama ключ не нужен
   timeout_s: 600
+  structured: json_schema    # если сервер не умеет: json_object или none
+
+# Вебхук и API принимают запросы только с секретом из этой переменной окружения.
+intake:
+  token_env: DOZORNY_TOKEN
+
+# Один файл базы. В нём очередь, история расследований и оценки.
+storage:
+  path: /app/data/dozorny.db
+  retention_days: 90
+
+# Сколько минут до и после срабатывания алерта забирать из источников.
 window:
-  before_min: 10
+  before_min: 3
   after_min: 2
-cooldown_min: 5
+
+# Один и тот же алерт не разбирается чаще, чем раз в столько минут.
+cooldown_min: 2
+
+# В expr и filter подставляются метки алерта: $job, $instance и любые другие.
 sources:
   - type: prometheus
     url: http://prometheus:9090
@@ -26,5 +45,65 @@ sources:
     message_field: msg
     level_field: level
     filter: 'service:"$job"'
+
+  # --- то же самое для проблем из Zabbix (make zabbix). У них нет метки job, зато есть host и теги ---
+  - type: zabbix
+    url: http://zabbix-web:8080
+    token_env: ZABBIX_TOKEN
+    items: ["shop.*", "net.tcp.service*"]   # метрики триггера берутся всегда, эти показываются рядом
+  - type: opensearch
+    url: http://opensearch:9200
+    index: "logs-*"
+    time_field: "@timestamp"
+    message_field: msg
+    level_field: level
+    filter: 'service:"$service"'            # service это тег хоста в Zabbix
+
+# Плейбук говорит модели, что это за система, и даёт список проверок.
+# Модель не сочиняет команды: она только выбирает из этого списка.
+# Берётся первый плейбук, у которого совпали все метки из match. Плейбук без match подходит всем.
+playbooks:
+  - name: shop
+    match: {job: shop}
+    context: &shop_context >
+      Сервис shop принимает заказы и на каждый запрос пишет строку в PostgreSQL.
+      Всё запущено в docker compose: сервис shop, база в контейнере db (порт 5432, база shop, таблица orders, сервис ходит под ролью app).
+      Kubernetes здесь нет.
+    checks: &shop_checks
+      - title: Запущен ли контейнер сервиса
+        command: docker compose ps shop
+      - title: Запущен ли контейнер базы
+        command: docker compose ps db
+      - title: Отвечает ли база на подключения
+        command: docker compose exec db pg_isready -U shop
+      - title: Последние строки лога базы
+        command: docker compose logs --tail 50 db
+      - title: Долгие запросы и ожидания блокировок в базе
+        command: >-
+          docker compose exec db psql -U shop -c "SELECT pid, state, wait_event_type, now() - query_start AS age,
+          left(query, 80) FROM pg_stat_activity WHERE state <> 'idle' ORDER BY age DESC"
+      - title: Сколько соединений открыто и кем
+        command: >-
+          docker compose exec db psql -U shop -c "SELECT usename, state, count(*) FROM pg_stat_activity
+          GROUP BY 1, 2 ORDER BY 3 DESC"
+      - title: Какие таблицы есть в базе
+        command: docker compose exec db psql -U shop -c "\\dt"
+      - title: Не перешла ли база в режим только для чтения
+        command: >-
+          docker compose exec db psql -U shop -c "SHOW default_transaction_read_only" -c "SELECT pg_is_in_recovery()"
+      - title: Последние ошибки самого сервиса
+        command: docker compose logs --tail 50 shop
+      - title: Хватает ли места на диске
+        command: df -h
+
+  # Проблемы из Zabbix про тот же сервис: описание и проверки те же, отличается только метка.
+  - name: shop-zabbix
+    match: {service: shop}
+    context: *shop_context
+    checks: *shop_checks
+
 notify:
   reports_dir: /app/reports
+  telegram:
+    token_env: TELEGRAM_TOKEN
+    chat_id_env: TELEGRAM_CHAT_ID

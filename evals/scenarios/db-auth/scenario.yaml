@@ -1,0 +1,8 @@
+title: Сервису сменили пароль от базы
+story: Пароль пользователя app в базе поменяли, а в сервисе остался старый. База отказывает в входе.
+alert: ShopHighErrorRate
+expect:
+  cause_all:
+    - [парол, аутентиф, авториз, password, authentication, учетн, логин, вход]
+  evidence_any: ["password authentication failed"]
+  checks_any: ["Последние строки лога базы"]
