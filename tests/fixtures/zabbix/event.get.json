@@ -1,0 +1,32 @@
+{
+ "jsonrpc": "2.0",
+ "result": [
+  {
+   "eventid": "26",
+   "name": "Сервис shop отвечает ошибками",
+   "clock": "1798046302",
+   "severity": "4",
+   "r_eventid": "0",
+   "hosts": [
+    {
+     "hostid": "10683",
+     "host": "shop"
+    }
+   ]
+  },
+  {
+   "eventid": "27",
+   "name": "База db недоступна по сети",
+   "clock": "1798046305",
+   "severity": "4",
+   "r_eventid": "0",
+   "hosts": [
+    {
+     "hostid": "10683",
+     "host": "shop"
+    }
+   ]
+  }
+ ],
+ "id": 1
+}

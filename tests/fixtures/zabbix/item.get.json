@@ -1,0 +1,51 @@
+{
+ "jsonrpc": "2.0",
+ "result": [
+  {
+   "itemid": "50745",
+   "name": "База db отвечает по сети (1 да, 0 нет)",
+   "key_": "net.tcp.service[tcp,db,5432]",
+   "value_type": "3",
+   "units": "",
+   "lastclock": "1798046445",
+   "lastvalue": "0"
+  },
+  {
+   "itemid": "50743",
+   "name": "Запросов к shop в секунду",
+   "key_": "shop.requests.rate",
+   "value_type": "0",
+   "units": "",
+   "lastclock": "1798046442",
+   "lastvalue": "2.2006176220408755"
+  },
+  {
+   "itemid": "50744",
+   "name": "Ошибок 5xx у shop в секунду",
+   "key_": "shop.errors.rate",
+   "value_type": "0",
+   "units": "",
+   "lastclock": "1798046442",
+   "lastvalue": "2.2006176220408755"
+  },
+  {
+   "itemid": "50746",
+   "name": "Сервис shop отвечает по сети (1 да, 0 нет)",
+   "key_": "net.tcp.service[tcp,shop,8000]",
+   "value_type": "3",
+   "units": "",
+   "lastclock": "1798046446",
+   "lastvalue": "1"
+  },
+  {
+   "itemid": "50742",
+   "name": "Страница метрик сервиса shop",
+   "key_": "shop.metrics",
+   "value_type": "4",
+   "units": "",
+   "lastclock": "0",
+   "lastvalue": ""
+  }
+ ],
+ "id": 1
+}
