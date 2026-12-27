@@ -28,6 +28,7 @@ services:
       # Стенд пишет несколько мегабайт в день, поэтому эта защита здесь только мешает.
       cluster.routing.allocation.disk.threshold_enabled: "false"
     ports: ["127.0.0.1:19200:9200"]
+    mem_limit: 1500m   # при нехватке памяти упадёт этот контейнер, а не вся машина
 
   fluent-bit:
     image: fluent/fluent-bit:3.2
@@ -52,6 +53,8 @@ services:
     image: ollama/ollama
     environment: {OLLAMA_CONTEXT_LENGTH: "${OLLAMA_CONTEXT_LENGTH:-8192}", OLLAMA_KEEP_ALIVE: "30m"}
     volumes: ["ollama:/root/.ollama"]
+    # Модель на 3 млрд параметров занимает 2,4 ГБ. Для модели на 7 млрд предел надо поднять до 6g.
+    mem_limit: ${OLLAMA_MEMORY:-3500m}
 
   dozorny:
     build: {context: .., target: runtime}
@@ -60,6 +63,10 @@ services:
       DOZORNY_TOKEN: stand-only-token  # учебный секрет стенда, в бою задаётся снаружи
       TELEGRAM_TOKEN: ${TELEGRAM_TOKEN:-}
       TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+      # модель по ключу вместо локальной: три строки в stand/.env, см. README
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      DOZORNY_LLM_BASE_URL: ${DOZORNY_LLM_BASE_URL:-}
+      DOZORNY_LLM_MODEL: ${DOZORNY_LLM_MODEL:-}
     volumes:
       - "./config.yaml:/app/config.yaml:ro"
       - "../reports:/app/reports"
@@ -116,6 +123,15 @@ services:
     ports: ["127.0.0.1:18081:8080"]
     depends_on: [zabbix-server]
     mem_limit: 384m
+    restart: "no"
+
+  # Помощник сценария с медленной сетью: добавляет задержку на сетевой интерфейс базы и сразу завершается.
+  netem:
+    profiles: [tools]
+    build: ./netem
+    network_mode: "service:db"
+    cap_add: [NET_ADMIN]
+    mem_limit: 64m
     restart: "no"
 
 volumes:

@@ -113,6 +113,9 @@ def build(cfg: Config, *, open_store: bool = True) -> Deps:
         after=timedelta(minutes=cfg.window.after_min),
         cooldown=timedelta(minutes=cfg.cooldown_min),
         retention=timedelta(days=cfg.storage.retention_days),
+        group_wait=timedelta(seconds=cfg.grouping.wait_s),
+        group_by=cfg.grouping.by,
+        group_join=timedelta(seconds=cfg.grouping.join_s),
     )
     # Осматривать систему умеют источники, у которых есть метод discover. Kubernetes идёт первым:
     # он создаёт на карте сервисы, остальные их дополняют.

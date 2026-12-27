@@ -38,6 +38,8 @@ SCHEMA: dict[str, Any] = {
 MIN_QUOTE = 8  # короче этого цитата найдётся где угодно и ничего не доказывает
 _WS = re.compile(r"\s+")
 _TOKEN = re.compile(r"[\w.:/-]{3,}")
+# Число целиком, вместе с дробной частью и временем: 0.1518, 11:19:05, 1,2
+_NUMBER = re.compile(r"\d+(?:[.:,]\d+)*")
 _EDGES = " \t\n\"'«»`….,;"
 
 
@@ -54,11 +56,20 @@ def verify(quote: str, data: str) -> tuple[bool, str]:
         return True, ""
     # модель часто обрезает строку или меняет пару слов: ищем строку данных, где есть почти все слова цитаты
     tokens = set(_TOKEN.findall(q))
+    numbers = set(_NUMBER.findall(q))
+    wrong_numbers = False
     if len(tokens) >= 3:
         for line in data.splitlines():
             line_norm = _norm(line)
-            if sum(t in line_norm for t in tokens) / len(tokens) >= 0.8:
+            if sum(t in line_norm for t in tokens) / len(tokens) < 0.8:
+                continue
+            # Слова модель может переставить или обрезать, а цифры это и есть факт. Цитата, в которой
+            # слова от одной строки, а числа от другой, ничего не подтверждает.
+            if numbers <= set(_NUMBER.findall(line_norm)):
                 return True, "близко к тексту"
+            wrong_numbers = True
+    if wrong_numbers:
+        return False, "слова как в данных, а цифры другие"
     return False, "цитаты нет в собранных данных"
 
 

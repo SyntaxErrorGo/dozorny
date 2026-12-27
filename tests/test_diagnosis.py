@@ -29,6 +29,33 @@ def test_invented_quote_is_rejected():
     assert not ok and "нет в собранных данных" in note
 
 
+# Две соседние строки из настоящего разбора на стенде и цитата, которую модель склеила из них:
+# слова и начало от второй строки, хвост с цифрами от первой.
+ZABBIX = "\n".join(
+    [
+        "База db отвечает по сети (1 да, 0 нет) [net.tcp.service[tcp,db,5432]]: в начале 1, минимум 0, "
+        "максимум 1 в 11:16:25, сейчас 0; самое резкое изменение: с 1 до 0 в 11:19:05",
+        "Время установки соединения с базой db, секунды [net.tcp.service.perf[tcp,db,5432]]: в начале 0.0003827, "
+        "минимум 0, максимум 0.001506 в 11:16:39, сейчас 0; самое резкое изменение: с 0.001506 до 0.0003736 в 11:16:49",
+    ]
+)
+
+
+def test_quote_spliced_from_two_lines_is_rejected_because_its_numbers_are_from_another_line():
+    spliced = (
+        "Время установки соединения с базой db, секунды [net.tcp.service.perf[tcp,db,5432]]: в начале 0.0003827, "
+        "минимум 0, максимум 0.001506 в 11:16:39, сейчас 0; самое резкое изменение: с 1 до 0 в 11:19:05"
+    )
+    assert verify(spliced, ZABBIX) == (False, "слова как в данных, а цифры другие")
+
+
+def test_shortened_quote_with_the_right_numbers_is_still_close():
+    ok, note = verify("Время установки соединения с базой db секунды: максимум 0.001506 в 11:16:39, сейчас 0", ZABBIX)
+    assert ok and note == "близко к тексту"
+    # число обрезано: 0.0015 в данных нет, есть 0.001506
+    assert not verify("Время установки соединения с базой db секунды: максимум 0.0015 в 11:16:39, сейчас 0", ZABBIX)[0]
+
+
 def test_too_short_quote_proves_nothing():
     ok, note = verify("0.8364", DATA)
     assert not ok and "короткая" in note

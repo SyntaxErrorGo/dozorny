@@ -13,6 +13,7 @@ from prometheus_client import Counter, Histogram
 from ..ports import Collector, Reasoner
 from ..redact import join, redact
 from . import diagnosis as dx
+from .incident import SOURCE, merge_labels, related_evidence
 from .models import Alert, Diagnosis, Evidence, Outcome, Playbook, pick_playbook
 from .prompt import PROMPT_VERSION, data_block, guidance_block, system_prompt
 from .report import chosen_checks, render
@@ -63,11 +64,24 @@ async def investigate(
     before: timedelta,
     after: timedelta,
     system_context: str = "",
+    related: Sequence[Alert] = (),
+    history: Sequence[str] = (),
 ) -> Outcome:
+    """related: алерты того же инцидента. Они добавляют метки для сбора данных и идут в выжимку списком."""
     start, end = window_for(alert, before, after)
-    evidence = await collect_evidence(alert, collectors, start, end)
+    evidence = await collect_evidence(merge_labels(alert, related), collectors, start, end)
+    neighbours = related_evidence(alert, related)
+    if neighbours is not None:
+        evidence.insert(0, neighbours)
     return await reason(
-        alert, evidence, start=start, end=end, reasoner=reasoner, playbooks=playbooks, system_context=system_context
+        alert,
+        evidence,
+        start=start,
+        end=end,
+        reasoner=reasoner,
+        playbooks=playbooks,
+        system_context=system_context,
+        history=history,
     )
 
 
@@ -80,6 +94,7 @@ async def reason(
     reasoner: Reasoner,
     playbooks: Sequence[Playbook] = (),
     system_context: str = "",
+    history: Sequence[str] = (),
 ) -> Outcome:
     """Вторая половина расследования: от собранных данных до отчёта.
 
@@ -108,7 +123,7 @@ async def reason(
             "которых у алерта нет. Добавь запросы, которые опираются на его метки."
         )
         result = "no_data"
-    elif not any(ev.ok for ev in evidence):
+    elif not any(ev.ok for ev in evidence if ev.source != SOURCE):
         fallback, result = "Ни один источник не ответил, разбирать нечего. Ошибки источников ниже.", "no_data"
     else:
         try:
@@ -152,6 +167,7 @@ async def reason(
         evidence=evidence,
         masked=masked,
         note="; ".join(p for p in (note, total) if p),
+        history=history,
     )
     return Outcome(
         result=result,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime
 
 from .models import Alert, Check, Diagnosis, Evidence, Playbook
@@ -49,6 +50,7 @@ def render(
     evidence: list[Evidence],
     masked: int,
     note: str,
+    history: Sequence[str] = (),
 ) -> str:
     labels = ", ".join(f"{k}={v}" for k, v in alert.labels.items() if k != "alertname")
     lines = [
@@ -61,6 +63,8 @@ def render(
     else:
         # вывода нет: отдаём человеку причину и всё собранное как есть
         lines += [fallback, "", raw_data, ""]
+    # что было по такому же алерту раньше: это пишет код из истории, модель этого раздела не видит
+    lines += history
     stats = ", ".join(
         f"{ev.source}: " + ", ".join(f"{k}={v}" for k, v in ev.stats.items()) for ev in evidence if ev.stats
     )

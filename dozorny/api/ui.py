@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs
@@ -18,6 +18,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
+from ..core.incident import times_word
 from ..wiring import Deps
 
 HERE = Path(__file__).parent
@@ -32,6 +33,9 @@ STAT = {
     "templates": "шаблонов",
     "events": "событий",
     "problem_pods": "проблемных подов",
+    "items": "метрик",
+    "problems": "проблем",
+    "alerts": "алертов",
 }
 STATE = {
     "queued": ("Ждёт очереди", "Расследование начнётся, как только закончится предыдущее."),
@@ -42,10 +46,15 @@ STATE = {
         "Проверить её вывод нельзя. Ниже её ответ как есть и собранные данные.",
     ),
     "llm_failed": ("Модель не ответила", "Вывода нет, но данные собраны. Они ниже."),
+    "merged": (
+        "Разобран вместе с другим алертом",
+        "Этот алерт пришёл почти одновременно с соседним и относится к той же поломке. Отдельного отчёта у него нет.",
+    ),
     "no_data": ("Данных нет", "Источники не ответили или ни один запрос не подошёл этому алерту. Подробности ниже."),
 }
 # метки алерта, по которым видно, о ком он
-SUBJECT_LABELS = ("deployment", "statefulset", "pod", "queue", "job", "instance")
+SUBJECT_LABELS = ("deployment", "statefulset", "pod", "queue", "job", "instance", "host")
+HISTORY_DAYS = 30  # за сколько дней показывать прошлые случаи по такому же алерту
 
 SECURITY_HEADERS = {
     "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
@@ -147,7 +156,18 @@ def mount_ui(app: FastAPI, deps: Deps) -> None:
         if item is None:
             return page("feed.html", status=404, nav="feed", items=[])
         item["state"], item["state_hint"] = _state(item)
-        return page("investigation.html", nav="feed", item=item)
+        # Прошлые случаи читаются при каждом открытии: оценки дежурных к ним могли появиться позже.
+        now = datetime.now(UTC)
+        total, cases = store.history(item["fingerprint"], investigation_id, now - timedelta(days=HISTORY_DAYS), 5)
+        return page(
+            "investigation.html",
+            nav="feed",
+            item=item,
+            past_total=total,
+            past=cases,
+            past_days=HISTORY_DAYS,
+            past_word=times_word(total),
+        )
 
     @app.post("/investigations/{investigation_id}/feedback", include_in_schema=False)
     async def rate(investigation_id: int, request: Request) -> Response:

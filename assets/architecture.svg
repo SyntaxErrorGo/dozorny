@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 640" width="1200" height="640" role="img" aria-labelledby="t d">
   <title id="t">Как dozorny подключается к системе</title>
-  <desc id="d">Слева система заказчика: сервисы и экспортеры отдают метрики в Prometheus, логи подов идут через Fluent Bit в OpenSearch, состояние кластера доступно через Kubernetes API. Prometheus поднимает алерт в Alertmanager. Справа dozorny: получает алерт по вебхуку, читает данные из трёх хранилищ, сжимает и маскирует их, спрашивает локальную модель, проверяет её ответ и отдаёт отчёт дежурному.</desc>
+  <desc id="d">Слева система заказчика: сервисы и экспортеры отдают метрики в Prometheus, логи подов идут через Fluent Bit в OpenSearch, состояние кластера доступно через Kubernetes API. Prometheus поднимает алерт в Alertmanager, Zabbix присылает проблемы сам. Справа dozorny: получает алерт по вебхуку, читает данные из трёх хранилищ, сжимает и маскирует их, спрашивает локальную модель, проверяет её ответ и отдаёт отчёт дежурному.</desc>
   <defs>
     <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#a39088"/></marker>
     <marker id="r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#ff3b2b"/></marker>
@@ -39,11 +39,11 @@
   <text class="s" x="62" y="538">поды, деплойменты, события</text>
 
   <rect class="hot" x="382" y="70" width="230" height="64"/>
-  <text class="t" x="396" y="97">Alertmanager</text>
-  <text class="s" x="396" y="118">маршруты и повторы алертов</text>
+  <text class="t" x="396" y="97">Alertmanager, Zabbix</text>
+  <text class="s" x="396" y="118">присылают алерты и проблемы</text>
 
   <rect class="box" x="382" y="190" width="230" height="64"/>
-  <text class="t" x="396" y="217">Prometheus</text>
+  <text class="t" x="396" y="217">Prometheus, Zabbix</text>
   <text class="s" x="396" y="238">метрики и правила алертов</text>
 
   <rect class="box" x="382" y="340" width="230" height="64"/>

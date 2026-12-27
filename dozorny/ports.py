@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Protocol
 
 from .core.models import Alert, Answer, Evidence, Outcome, Redacted
@@ -56,12 +56,36 @@ class Notifier(Protocol):
 class Store(Protocol):
     """Хранилище расследований. Оно же очередь: алерт не теряется при перезапуске."""
 
-    def enqueue(self, alert: Alert, now: datetime) -> int: ...
+    def enqueue(self, alert: Alert, now: datetime, group_key: str | None = None, merged_into: int | None = None) -> int:
+        """Кладёт алерт в очередь. merged_into: номер идущего расследования, к которому он опоздал."""
+        ...
+
+    def open_incident(self, group_key: str, since: datetime) -> int | None:
+        """Расследование с тем же ключом склейки, начатое не раньше since и уже взятое в работу."""
+        ...
+
+    def claim_late(self, now: datetime) -> tuple[int, Alert, int] | None:
+        """Берёт опоздавший алерт: его номер, сам алерт и номер расследования, к которому он присоединён."""
+        ...
 
     def last_seen(self, fingerprint: str) -> datetime | None: ...
 
-    def claim(self, now: datetime) -> tuple[int, Alert] | None:
-        """Берёт самое старое расследование из очереди и помечает его как выполняемое."""
+    def claim(self, now: datetime, hold: timedelta = timedelta(0)) -> tuple[int, Alert, list[Alert]] | None:
+        """Берёт самое старое расследование из очереди и помечает его как выполняемое.
+
+        hold: сколько алерт должен пролежать в очереди, чтобы успели прийти соседние.
+        Третьим возвращаются алерты с тем же ключом склейки: они разбираются вместе с первым.
+        """
+        ...
+
+    def next_due(self) -> datetime | None:
+        """Когда пришёл самый старый алерт из тех, что ждут очереди."""
+        ...
+
+    def history(
+        self, fingerprint: str, before_id: int, since: datetime, limit: int
+    ) -> tuple[int, list[dict[str, Any]]]:
+        """Прошлые расследования по такому же алерту: сколько их было и несколько последних."""
         ...
 
     def complete(self, investigation_id: int, outcome: Outcome, now: datetime) -> None: ...

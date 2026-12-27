@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from dataclasses import asdict
-from datetime import datetime
+from datetime import datetime, timedelta
 from importlib import resources
 from pathlib import Path
 from typing import Any
@@ -80,13 +80,30 @@ class SQLiteStore:
 
     # --- очередь ---
 
-    def enqueue(self, alert: Alert, now: datetime) -> int:
+    def enqueue(self, alert: Alert, now: datetime, group_key: str | None = None, merged_into: int | None = None) -> int:
         cur = self._db.execute(
-            "INSERT INTO investigations (fingerprint, alert_name, alert_json, status, created_at) "
-            "VALUES (?, ?, ?, 'queued', ?)",
-            (alert.fingerprint, alert.name, _alert_to_json(alert), _iso(now)),
+            "INSERT INTO investigations (fingerprint, alert_name, alert_json, status, created_at, group_key, "
+            "merged_into) VALUES (?, ?, ?, 'queued', ?, ?, ?)",
+            (alert.fingerprint, alert.name, _alert_to_json(alert), _iso(now), group_key, merged_into),
         )
         return int(cur.lastrowid or 0)
+
+    def open_incident(self, group_key: str, since: datetime) -> int | None:
+        row = self._db.execute(
+            "SELECT id FROM investigations WHERE group_key = ? AND merged_into IS NULL "
+            "AND status IN ('running', 'done') AND created_at >= ? ORDER BY id DESC LIMIT 1",
+            (group_key, _iso(since)),
+        ).fetchone()
+        return int(row["id"]) if row else None
+
+    def claim_late(self, now: datetime) -> tuple[int, Alert, int] | None:
+        row = self._db.execute(
+            "UPDATE investigations SET status = 'done', result = 'merged', finished_at = ? "
+            "WHERE id = (SELECT id FROM investigations WHERE status = 'queued' AND merged_into IS NOT NULL "
+            "ORDER BY id LIMIT 1) RETURNING id, alert_json, merged_into",
+            (_iso(now),),
+        ).fetchone()
+        return (int(row["id"]), _alert_from_json(row["alert_json"]), int(row["merged_into"])) if row else None
 
     def last_seen(self, fingerprint: str) -> datetime | None:
         row = self._db.execute(
@@ -94,14 +111,77 @@ class SQLiteStore:
         ).fetchone()
         return datetime.fromisoformat(row["at"]) if row and row["at"] else None
 
-    def claim(self, now: datetime) -> tuple[int, Alert] | None:
+    def claim(self, now: datetime, hold: timedelta = timedelta(0)) -> tuple[int, Alert, list[Alert]] | None:
+        # Без ожидания берём любой алерт из очереди и на часы не смотрим: так сбитое время не остановит разбор.
+        ready_before = _iso(now - hold) if hold > timedelta(0) else "9999"
+        self._db.execute("BEGIN")
+        try:
+            # Главным становится алерт, который пришёл первым. Его номер и будет номером расследования.
+            row = self._db.execute(
+                "UPDATE investigations SET status = 'running', started_at = ?, attempts = attempts + 1 "
+                "WHERE id = (SELECT id FROM investigations WHERE status = 'queued' AND merged_into IS NULL "
+                "AND created_at <= ? ORDER BY id LIMIT 1) RETURNING id, alert_json, group_key",
+                (_iso(now), ready_before),
+            ).fetchone()
+            if row is None:
+                self._db.execute("COMMIT")
+                return None
+            leader = int(row["id"])
+            if row["group_key"]:
+                # Соседи с тем же ключом, успевшие прийти, своего расследования не получают.
+                self._db.execute(
+                    "UPDATE investigations SET status = 'done', result = 'merged', merged_into = ?, finished_at = ? "
+                    "WHERE status = 'queued' AND merged_into IS NULL AND group_key = ? AND id != ?",
+                    (leader, _iso(now), row["group_key"], leader),
+                )
+            # Читаем всех присоединённых, а не только что добавленных: после перезапуска посреди
+            # расследования соседи уже помечены, и потерять их нельзя.
+            related = [
+                _alert_from_json(r["alert_json"])
+                for r in self._db.execute(
+                    "SELECT alert_json FROM investigations WHERE merged_into = ? ORDER BY id", (leader,)
+                )
+            ]
+            self._db.execute("COMMIT")
+        except BaseException:
+            self._db.execute("ROLLBACK")
+            raise
+        return leader, _alert_from_json(row["alert_json"]), related
+
+    def next_due(self) -> datetime | None:
         row = self._db.execute(
-            "UPDATE investigations SET status = 'running', started_at = ?, attempts = attempts + 1 "
-            "WHERE id = (SELECT id FROM investigations WHERE status = 'queued' ORDER BY id LIMIT 1) "
-            "RETURNING id, alert_json",
-            (_iso(now),),
+            "SELECT min(created_at) AS at FROM investigations WHERE status = 'queued' AND merged_into IS NULL"
         ).fetchone()
-        return (int(row["id"]), _alert_from_json(row["alert_json"])) if row else None
+        return datetime.fromisoformat(row["at"]) if row and row["at"] else None
+
+    def history(
+        self, fingerprint: str, before_id: int, since: datetime, limit: int
+    ) -> tuple[int, list[dict[str, Any]]]:
+        # Присоединённые алерты тоже считаются срабатываниями, а причину и оценку берём у расследования,
+        # в котором они были разобраны.
+        where = "i.fingerprint = ? AND i.id < ? AND i.created_at >= ? AND i.status = 'done'"
+        args = (fingerprint, before_id, _iso(since))
+        total = int(self._db.execute(f"SELECT count(*) FROM investigations i WHERE {where}", args).fetchone()[0])
+        rows = self._db.execute(
+            "SELECT coalesce(i.merged_into, i.id) AS id, i.created_at, m.result, r.diagnosis_json, "
+            "(SELECT verdict FROM feedback f WHERE f.investigation_id = m.id ORDER BY f.id DESC LIMIT 1) AS verdict "
+            "FROM investigations i JOIN investigations m ON m.id = coalesce(i.merged_into, i.id) "
+            f"LEFT JOIN reports r ON r.investigation_id = m.id WHERE {where} ORDER BY i.id DESC LIMIT ?",
+            (*args, limit),
+        )
+        cases = []
+        for row in rows:
+            diagnosis = json.loads(row["diagnosis_json"] or "null") or {}
+            cases.append(
+                {
+                    "id": int(row["id"]),
+                    "created_at": row["created_at"],
+                    "result": row["result"],
+                    "cause": diagnosis.get("cause"),
+                    "verdict": row["verdict"],
+                }
+            )
+        return total, cases
 
     def complete(self, investigation_id: int, outcome: Outcome, now: datetime) -> None:
         diagnosis = json.dumps(asdict(outcome.diagnosis), ensure_ascii=False) if outcome.diagnosis else None
@@ -196,6 +276,14 @@ class SQLiteStore:
                 (investigation_id,),
             )
         ]
+        # алерты, которые были разобраны вместе с этим
+        item["merged"] = [
+            dict(r)
+            for r in self._db.execute(
+                "SELECT id, alert_name, created_at FROM investigations WHERE merged_into = ? ORDER BY id",
+                (investigation_id,),
+            )
+        ]
         return item
 
     def load(self, investigation_id: int) -> tuple[Alert, list[Evidence], datetime, datetime] | None:
@@ -203,7 +291,8 @@ class SQLiteStore:
             "SELECT alert_json, window_start, window_end FROM investigations WHERE id = ? AND status = 'done'",
             (investigation_id,),
         ).fetchone()
-        if row is None:
+        if row is None or row["window_start"] is None:
+            # у алерта, присоединённого к чужому расследованию, своих данных нет
             return None
         evidence = [
             Evidence(r["source"], r["title"], r["text"], json.loads(r["stats_json"]), bool(r["ok"]))
@@ -218,7 +307,7 @@ class SQLiteStore:
     def recent(self, limit: int) -> list[dict[str, Any]]:
         rows = self._db.execute(
             "SELECT i.id, i.alert_name, i.alert_json, i.status, i.result, i.created_at, i.finished_at, i.model, "
-            "i.playbook, r.diagnosis_json, "
+            "i.playbook, i.merged_into, r.diagnosis_json, "
             "(SELECT verdict FROM feedback f WHERE f.investigation_id = i.id ORDER BY f.id DESC LIMIT 1) AS verdict "
             "FROM investigations i LEFT JOIN reports r ON r.investigation_id = i.id ORDER BY i.id DESC LIMIT ?",
             (limit,),

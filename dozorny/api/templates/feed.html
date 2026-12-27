@@ -17,6 +17,8 @@
         <div class="what">{{ i.alert_name }}{% if i.subject %} <em>{{ i.subject }}</em>{% endif %}</div>
         {% if i.cause %}
         <div class="cause">{{ i.cause }}</div>
+        {% elif i.merged_into %}
+        <div class="cause none">Та же поломка, что в №{{ i.merged_into }}</div>
         {% else %}
         <div class="cause none">{{ i.state }}</div>
         {% endif %}

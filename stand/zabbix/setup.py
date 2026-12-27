@@ -120,6 +120,28 @@ def main() -> None:
         preprocessing=prometheus_rate('http_requests_total{path="/order",status=~"5.."}', default="0"),
         **dependent,
     )
+    item(
+        "shop.duration.rate",
+        name="Секунд работы shop над запросами за секунду",
+        preprocessing=prometheus_rate('http_request_duration_seconds_sum{path="/order"}'),
+        **dependent,
+    )
+    # Среднее время ответа: сколько секунд ушло на запросы, делённое на число запросов.
+    item(
+        "shop.latency.avg",
+        name="Среднее время ответа shop, секунды",
+        type=15,
+        params="last(//shop.duration.rate)/(last(//shop.requests.rate)+0.0001)",
+        value_type=0,
+    )
+    # Сколько секунд Zabbix ждёт, пока база и сервис примут соединение. Ноль значит, что соединиться не удалось.
+    item("net.tcp.service.perf[tcp,db,5432]", name="Время установки соединения с базой db, секунды", type=3, value_type=0)
+    item(
+        "net.tcp.service.perf[tcp,shop,8000]",
+        name="Время установки соединения с сервисом shop, секунды",
+        type=3,
+        value_type=0,
+    )
     item("net.tcp.service[tcp,db,5432]", name="База db отвечает по сети (1 да, 0 нет)", type=3, value_type=3)
     item("net.tcp.service[tcp,shop,8000]", name="Сервис shop отвечает по сети (1 да, 0 нет)", type=3, value_type=3)
 
@@ -136,6 +158,12 @@ def main() -> None:
         "avg(/shop/shop.errors.rate,1m)/(avg(/shop/shop.requests.rate,1m)+0.001)>0.2",
         4,
         "Больше 20% запросов к shop заканчиваются ошибкой 5xx.",
+    )
+    trigger(
+        "Сервис shop отвечает медленно",
+        "avg(/shop/shop.latency.avg,1m)>1",
+        3,
+        "Запросы к shop в среднем выполняются дольше секунды.",
     )
     trigger(
         "База db недоступна по сети",
@@ -208,7 +236,7 @@ def main() -> None:
     token_id = api("token.create", {"name": "dozorny", "userid": user})["tokenids"][0]
     token = api("token.generate", [token_id])[0]["token"]
     OUT.write_text(f"ZABBIX_TOKEN={token}\n", encoding="utf-8")
-    print(f"готово: хост shop, 5 метрик, 3 триггера, оповещения в dozorny, токен записан в {OUT.name}")
+    print(f"готово: хост shop, 9 метрик, 4 триггера, оповещения в dozorny, токен записан в {OUT.name}")
 
 
 if __name__ == "__main__":

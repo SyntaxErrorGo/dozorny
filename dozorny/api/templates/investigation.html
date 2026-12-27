@@ -15,6 +15,19 @@
   <p class="muted">{% for value in item.alert.annotations.values() %}{{ value }} {% endfor %}</p>
   {% endif %}
 
+  {% if item.merged_into %}
+  <div class="notice">
+    <p><strong>Разобран вместе с <a href="/investigations/{{ item.merged_into }}">расследованием №{{ item.merged_into }}</a></strong></p>
+    <p class="muted">{{ item.state_hint }}</p>
+  </div>
+  {% endif %}
+
+  {% if item.merged %}
+  <p class="muted">Вместе с ним загорелись и разобраны здесь же:
+    {% for m in item.merged %}<a href="/investigations/{{ m.id }}">{{ m.alert_name }}</a>{% if not loop.last %}, {% endif %}{% endfor %}.
+  </p>
+  {% endif %}
+
   {% set d = item.diagnosis %}
   {% if d %}
   <section class="cause-block" aria-label="Вероятная причина">
@@ -40,11 +53,25 @@
     {% endfor %}
   </ul>
   {% endif %}
-  {% else %}
+  {% elif not item.merged_into %}
   <div class="notice">
     <p><strong>{{ item.state }}</strong></p>
     <p class="muted">{{ item.state_hint }}</p>
   </div>
+  {% endif %}
+
+  {% if past_total %}
+  <h2>Раньше по этому алерту</h2>
+  <p class="muted">За {{ past_days }} дней он срабатывал {{ past_total }} {{ past_word }}.</p>
+  <ul class="history">
+    {% for p in past %}
+    <li>
+      <a href="/investigations/{{ p.id }}">№{{ p.id }}</a> <span class="muted">{{ p.created_at | stamp }}</span>:
+      {{ p.cause or 'вывода не было' }},
+      <span class="verdict-{{ p.verdict or 'none' }}">{{ p.verdict | verdict }}</span>
+    </li>
+    {% endfor %}
+  </ul>
   {% endif %}
 
   {% if item.checks %}
@@ -80,7 +107,7 @@
   </details>
   {% endif %}
 
-  {% if item.status == "done" %}
+  {% if item.status == "done" and not item.merged_into %}
   <h2>Причина названа верно?</h2>
   {% if item.feedback %}
   <ul class="history">

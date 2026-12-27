@@ -12,6 +12,7 @@ from prometheus_client import Counter
 
 from ..ports import Collector, Notifier, Reasoner, Store
 from ..redact import redact
+from .incident import PastCase, group_key, history_lines, late_note
 from .models import Alert, Playbook
 from .pipeline import investigate
 from .policy import decide
@@ -19,12 +20,15 @@ from .sysmap import SystemMap
 
 log = logging.getLogger("dozorny")
 
+MERGED = Counter("dozorny_alerts_merged_total", "Алерты, разобранные вместе с другим алертом того же инцидента")
 NOTIFY_ERRORS = Counter("dozorny_notify_errors_total", "Ошибки доставки отчёта", ["notifier"])
 CRASHES = Counter("dozorny_investigation_crashes_total", "Расследования, упавшие с ошибкой в коде")
 
 MAX_ATTEMPTS = 3  # после стольких перезапусков посреди расследования алерт считается ядовитым
 IDLE_POLL_S = 30
 PURGE_EVERY = timedelta(hours=24)
+HISTORY_DAYS = 30  # за сколько дней искать прошлые случаи по такому же алерту
+HISTORY_SHOWN = 3
 
 
 def _utcnow() -> datetime:
@@ -44,6 +48,9 @@ class Worker:
         after: timedelta,
         cooldown: timedelta,
         retention: timedelta = timedelta(days=90),
+        group_wait: timedelta = timedelta(0),
+        group_by: Sequence[str] = (),
+        group_join: timedelta = timedelta(0),
         clock: Callable[[], datetime] = _utcnow,
     ):
         self.store = store
@@ -55,19 +62,33 @@ class Worker:
         self.after = after
         self.cooldown = cooldown
         self.retention = retention
+        # Сколько алерт ждёт соседей перед разбором и по каким меткам их узнаёт. Ноль или пусто: склейки нет.
+        self.group_wait = group_wait
+        self.group_by = tuple(group_by)
+        # Сколько после начала расследования опоздавший сосед ещё присоединяется к нему, а не разбирается заново.
+        self.group_join = group_join
         self._clock = clock
         self._wake = asyncio.Event()
         self._last_purge: datetime | None = None
 
     def submit(self, alert: Alert) -> str:
-        """Решает, брать ли алерт, и кладёт его в очередь. Возвращает accepted, resolved или cooldown."""
+        """Решает, брать ли алерт, и кладёт его в очередь. Возвращает accepted, joined, resolved или cooldown.
+
+        joined: разбор той же поломки уже идёт или только что закончился, второго отчёта не будет.
+        """
         now = self._clock()
         decision = decide(alert, self.store.last_seen(alert.fingerprint), now, self.cooldown)
         if decision == "accepted":
             # аннотации пишет человек, в них бывают секреты; метки храним как есть, они нужны для запросов
             safe = replace(alert, annotations={k: redact(v).text for k, v in alert.annotations.items()})
-            self.store.enqueue(safe, now)
+            key = group_key(alert, self.group_by) if self.group_wait > timedelta(0) else None
+            leader = None
+            if key and self.group_join > timedelta(0):
+                leader = self.store.open_incident(key, now - self.group_join)
+            self.store.enqueue(safe, now, key, leader)
             self._wake.set()
+            if leader is not None:
+                return "joined"
         return decision
 
     def _system_context(self, alert: Alert) -> str:
@@ -76,6 +97,24 @@ class Worker:
         raw = self.store.latest_map() if namespace else None
         return SystemMap.from_json(raw).describe(namespace) if raw and namespace else ""
 
+    def _history(self, alert: Alert, investigation_id: int) -> list[str]:
+        """Что было по такому же алерту раньше. Берётся из базы, модель в этом не участвует."""
+        since = self._clock() - timedelta(days=HISTORY_DAYS)
+        total, rows = self.store.history(alert.fingerprint, investigation_id, since, HISTORY_SHOWN)
+        cases = [
+            PastCase(r["id"], datetime.fromisoformat(r["created_at"]), r["result"] or "", r["cause"], r["verdict"])
+            for r in rows
+        ]
+        return history_lines(total, cases, HISTORY_DAYS)
+
+    def _idle_timeout(self) -> float:
+        """Сколько спать до следующей проверки очереди: до момента, когда дождётся соседей самый старый алерт."""
+        oldest = self.store.next_due()
+        if oldest is None:
+            return IDLE_POLL_S
+        wait = (oldest + self.group_wait - self._clock()).total_seconds()
+        return min(IDLE_POLL_S, max(0.05, wait))
+
     async def _notify(self, notifier: Notifier, title: str, text: str) -> None:
         try:
             await notifier.send(title, text)
@@ -83,12 +122,36 @@ class Worker:
             NOTIFY_ERRORS.labels(notifier.name).inc()
             log.error("канал %s не доставил отчёт: %s", notifier.name, exc)
 
+    async def _announce_late(self, late_id: int, alert: Alert, leader_id: int) -> None:
+        """Опоздавший алерт: вместо второго разбора короткое сообщение со ссылкой на первый."""
+        leader = self.store.get(leader_id)
+        if leader is None:
+            return
+        raw = leader["alert"]
+        main = Alert(
+            raw["name"],
+            raw["status"],
+            raw["labels"],
+            raw["annotations"],
+            datetime.fromisoformat(raw["starts_at"]),
+            raw["fingerprint"],
+        )
+        key = group_key(alert, self.group_by) or ""
+        text = late_note(alert, leader_id, main, key, finished=leader["status"] == "done")
+        MERGED.inc()
+        await asyncio.gather(*(self._notify(n, alert.name, text) for n in self.notifiers))
+
     async def run_once(self) -> bool:
         """Обрабатывает одно расследование. False, если очередь пуста."""
-        claimed = self.store.claim(self._clock())
+        late = self.store.claim_late(self._clock())
+        if late is not None:
+            await self._announce_late(*late)
+            return True
+        claimed = self.store.claim(self._clock(), self.group_wait)
         if claimed is None:
             return False
-        investigation_id, alert = claimed
+        investigation_id, alert, related = claimed
+        MERGED.inc(len(related))
         try:
             outcome = await investigate(
                 alert,
@@ -98,6 +161,8 @@ class Worker:
                 before=self.before,
                 after=self.after,
                 system_context=self._system_context(alert),
+                related=related,
+                history=self._history(alert, investigation_id),
             )
             outcome.report += f"\nРасследование №{investigation_id}"
             self.store.complete(investigation_id, outcome, self._clock())
@@ -127,6 +192,6 @@ class Worker:
                 pass
             self._housekeeping()
             try:
-                await asyncio.wait_for(self._wake.wait(), timeout=IDLE_POLL_S)
+                await asyncio.wait_for(self._wake.wait(), timeout=self._idle_timeout())
             except TimeoutError:
                 continue

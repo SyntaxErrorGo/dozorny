@@ -65,6 +65,16 @@ class Playbook(_Strict):
     checks: list[Check] = []
 
 
+class Grouping(_Strict):
+    # Сколько секунд алерт ждёт соседей, прежде чем начнётся разбор. Ноль выключает склейку.
+    wait_s: float = Field(default=15, ge=0, le=600)
+    # Алерты с одинаковым значением первой найденной метки из этого списка считаются одной поломкой.
+    by: list[str] = ["namespace", "service", "job", "host", "instance"]
+    # Сосед, опоздавший к началу разбора не больше чем на столько секунд, присоединяется к нему:
+    # вместо второго отчёта приходит короткое сообщение. Ноль: каждый опоздавший разбирается заново.
+    join_s: float = Field(default=120, ge=0, le=3600)
+
+
 class Discovery(_Strict):
     # Какие namespace агент осматривает сам, чтобы построить карту системы. Пусто: осмотра нет.
     namespaces: list[str] = []
@@ -80,6 +90,7 @@ class Config(_Strict):
     sources: list[dict[str, Any]] = Field(min_length=1)
     playbooks: list[Playbook] = []
     discovery: Discovery = Discovery()
+    grouping: Grouping = Grouping()
     notify: Notify = Notify()
 
 
@@ -89,6 +100,21 @@ def explain(exc: ValidationError, prefix: str = "") -> str:
         where = ".".join(str(p) for p in err["loc"])
         lines.append(f"  {prefix}{where}: {err['msg']}")
     return "\n".join(lines)
+
+
+# Модель меняют чаще всего остального: локальная на стенде, по ключу для удобной работы, своя в бою.
+# Чтобы ради этого не держать вторую копию конфига, адрес и имя модели можно задать снаружи.
+LLM_ENV = {"base_url": "DOZORNY_LLM_BASE_URL", "model": "DOZORNY_LLM_MODEL"}
+
+
+def _override_llm(data: dict[str, Any]) -> None:
+    llm = data.get("llm")
+    if not isinstance(llm, dict):
+        return  # на кривой раздел пожалуется проверка ниже, своим понятным текстом
+    for field, env in LLM_ENV.items():
+        value = os.environ.get(env, "").strip()
+        if value:
+            llm[field] = value
 
 
 def load(path: str | None = None) -> Config:
@@ -101,6 +127,7 @@ def load(path: str | None = None) -> Config:
         raise ConfigError(f"{path}: это не YAML: {exc}") from None
     if not isinstance(data, dict):
         raise ConfigError(f"{path}: на верхнем уровне должен быть словарь")
+    _override_llm(data)
     try:
         return Config.model_validate(data)
     except ValidationError as exc:

@@ -50,6 +50,20 @@ def test_every_config_shipped_in_the_repo_is_valid(name, tmp_path, monkeypatch):
     assert deps.worker.playbooks, "пример без плейбука даёт отчёт без раздела «Что проверить»"
 
 
+def test_model_address_and_name_can_be_set_from_the_environment(tmp_path, monkeypatch):
+    path = write(tmp_path, GOOD)
+    monkeypatch.setenv("DOZORNY_LLM_BASE_URL", "https://api.example.com/v1")
+    monkeypatch.setenv("DOZORNY_LLM_MODEL", "big-one")
+    cfg = config.load(path)
+    assert (cfg.llm.base_url, cfg.llm.model) == ("https://api.example.com/v1", "big-one")
+
+    # пустая переменная это «не задано»: в docker compose она приходит пустой строкой, а не отсутствует
+    monkeypatch.setenv("DOZORNY_LLM_BASE_URL", "")
+    monkeypatch.setenv("DOZORNY_LLM_MODEL", "  ")
+    cfg = config.load(path)
+    assert (cfg.llm.base_url, cfg.llm.model) == ("http://localhost:11434/v1", "m")
+
+
 def test_version_flag(capsys):
     with pytest.raises(SystemExit) as stop:
         main(["--version"])
@@ -63,6 +77,19 @@ def test_missing_secret_is_an_error_unless_anonymous_is_allowed(tmp_path, monkey
     assert "DOZORNY_TOKEN" in str(err.value) and "allow_anonymous" in str(err.value)
     deps = wiring.build(config.load(write(tmp_path, GOOD + "intake: {allow_anonymous: true}\n")))
     assert deps.token == ""
+
+
+def test_grouping_is_on_by_default_and_can_be_switched_off(tmp_path):
+    from datetime import timedelta
+
+    text = GOOD % (tmp_path / "d.db")
+    worker = wiring.build(config.load(write(tmp_path, text)), open_store=False).worker
+    assert worker.group_wait == timedelta(seconds=15) and worker.group_by[:2] == ("namespace", "service")
+    assert worker.group_join == timedelta(seconds=120)
+    off = wiring.build(config.load(write(tmp_path, text + "grouping: {wait_s: 0}\n")), open_store=False).worker
+    assert off.group_wait == timedelta(0)
+    with pytest.raises(config.ConfigError, match=r"grouping\.wait:"):
+        config.load(write(tmp_path, text + "grouping: {wait: 5}\n"))
 
 
 def test_typo_in_field_name_is_reported_with_its_path(tmp_path):
