@@ -70,6 +70,10 @@ def test_feed_and_investigation_show_the_verdict_of_the_verifier():
         assert 'data-copy="docker compose logs db"' in text  # проверка из плейбука с кнопкой копирования
         assert "Собранные данные" in text and "OperationalError" in text
         assert "supersecret" not in text
+        # насколько верить выводу, сказано словами, а отладка самого dozorny свёрнута в один раздел в самом низу
+        assert "Насколько верить" in text and "Проверь сам" in text and "нашлись не все цитаты: 1 из 2" in text
+        assert text.index("На чём основан вывод") < text.index('<details id="inside">')
+        assert text.index('<details id="inside">') < text.index("Что получила модель")
 
 
 def test_rating_from_the_page_is_saved_and_shown():
@@ -261,10 +265,17 @@ def test_map_page_and_empty_states():
         assert "Пока смотреть не на что" in client.get("/").text
         assert "Карты пока нет" in client.get("/map").text
         now = worker._clock()
-        system = SystemMap(now, ["shop"], [Component("shop", "gateway", "Deployment", 2, depends_on=["orders"])])
-        worker.store.save_map(system.to_json(), now)
+        parts = [
+            Component("shop", "gateway", "Deployment", 2, depends_on=["orders"]),
+            Component("shop", "orders", "Deployment", 1),
+        ]
+        worker.store.save_map(SystemMap(now, ["shop"], parts).to_json(), now)
         page = client.get("/map").text
-        assert "gateway" in page and "orders" in page and "не опрашивается" in page
+        assert 'data-name="gateway"' in page and 'data-from="gateway" data-to="orders"' in page  # сервисы и стрелка
+        assert "мониторинг его не опрашивает" in page
+        service = client.get("/service", params={"ns": "shop", "name": "orders"}).text
+        assert "<h1>orders</h1>" in service and "Кто обращается к нему" in service and ">gateway</a>" in service
+        assert client.get("/service", params={"ns": "shop", "name": "nope"}, follow_redirects=False).status_code == 303
 
 
 def test_without_a_secret_the_interface_is_open():

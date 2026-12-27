@@ -31,7 +31,7 @@ class FeedbackIn(BaseModel):
     author: str = Field(default="", max_length=100)
 
 
-MAP_REFRESH_S = 600
+MAP_REFRESH_S = 120
 
 
 def create_app(deps: Deps) -> FastAPI:

@@ -7,6 +7,9 @@ from datetime import datetime
 from typing import Any
 
 DOCKER_KIND = "контейнер Docker"
+HOST_KIND = "сервер"
+K8S_NODE_KIND = "узел Kubernetes"
+HOSTS = "серверы"  # группа карты, в которой лежат серверы и узлы кластера
 LOGS_ONLY = "пишет логи"  # вид сервиса, о котором известно только то, что он пишет логи
 SEEN_IN_LOGS = "замечен в логах"  # вид сервиса, о котором мониторинг не знает: его выдали чужие ошибки подключения
 NO_NAMESPACE = ""  # сервисы вне Kubernetes: у них нет namespace, на карте они идут одной группой
@@ -26,6 +29,8 @@ class Component:
     depends_on: list[str] = field(default_factory=list)  # на кого ссылается в настройках
     metrics_jobs: list[str] = field(default_factory=list)  # под какими job его опрашивает мониторинг
     down: int = 0  # сколько его экземпляров не отвечает мониторингу
+    started_at: str = ""  # когда запущен в последний раз, если источник это знает
+    facts: list[str] = field(default_factory=list)  # что ещё известно: ядра, память, занятость диска
     # Связи, которые dozorny заметил сам по ошибкам в логах: к кому обращается и строка, где это видно.
     learned: dict[str, str] = field(default_factory=dict)
 
@@ -68,6 +73,15 @@ class SystemMap:
     def component(self, namespace: str, name: str) -> Component | None:
         return next((c for c in self.components if c.namespace == namespace and c.name == name), None)
 
+    def title(self, namespace: str) -> str:
+        """Название группы на карте для человека."""
+        kinds = {c.kind for c in self.components if c.namespace == namespace}
+        if namespace == HOSTS:
+            return "Серверы"
+        if DOCKER_KIND in kinds:
+            return f"Проект {namespace}" if namespace else "Контейнеры вне проектов"
+        return f"Namespace {namespace}" if namespace else "Сервисы"
+
     def to_json(self) -> dict[str, Any]:
         data = asdict(self)
         del data["found_links"]  # это не часть карты, а находки одного осмотра
@@ -91,7 +105,9 @@ class SystemMap:
         if not parts:
             return ""
         docker = any(c.kind == DOCKER_KIND for c in parts)
-        if not namespace:
+        if namespace == HOSTS:
+            where = "Серверы"
+        elif not namespace:
             where = "Контейнеры Docker вне проектов" if docker else "Сервисы, которые опрашивает мониторинг"
         elif docker:
             where = f"Проект Docker {namespace}"
@@ -119,6 +135,9 @@ class SystemMap:
                 facts.append("мониторинг его не опрашивает")
             if c.memory_limits:
                 facts.append("лимит памяти " + ", ".join(f"{k} {v}" for k, v in c.memory_limits.items()))
+            if c.kind in (HOST_KIND, K8S_NODE_KIND):
+                # у сервера нет реплик и job: про него важно железо и что с ним не так
+                facts = [c.kind, *c.facts] + ([f"не отвечает {c.down}"] if c.down else [])
             lines.append(f"- {c.name}: " + "; ".join(facts))
         alerts = sorted({a.name for a in self.alerts if a.namespace == namespace})
         if alerts:

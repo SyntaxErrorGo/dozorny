@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 
 from prometheus_client import Counter, Histogram
@@ -66,8 +66,12 @@ async def investigate(
     system_context: str = "",
     related: Sequence[Alert] = (),
     history: Sequence[str] = (),
+    extra: Callable[[datetime, datetime], Sequence[Evidence]] | None = None,
 ) -> Outcome:
-    """related: алерты того же инцидента. Они добавляют метки для сбора данных и идут в выжимку списком."""
+    """related: алерты того же инцидента. Они добавляют метки для сбора данных и идут в выжимку списком.
+
+    extra: что dozorny знает сам, без похода в источники, например изменения в системе за окно.
+    """
     start, end = window_for(alert, before, after)
     log.info(
         "шаг 3/7 собираю данные за окно %s..%s UTC из источников: %s",
@@ -82,6 +86,10 @@ async def investigate(
     neighbours = related_evidence(alert, related)
     if neighbours is not None:
         evidence.insert(0, neighbours)
+    for own in extra(start, end) if extra else ():
+        # в начало: изменение перед аварией чаще всего и есть причина, а модель сильнее смотрит на первые строки
+        evidence.insert(0, own)
+        log.info("        %s: «%s» %s", own.source, own.title, ", ".join(f"{k}={v}" for k, v in own.stats.items()))
     return await reason(
         alert,
         evidence,

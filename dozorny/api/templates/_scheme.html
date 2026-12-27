@@ -1,0 +1,49 @@
+{# Общие куски карты: значки видов сервиса, плашка сервиса на схеме и её маленькая копия для обычного текста.
+   Цвет плашки говорит, что это за сервис, лампа в углу значка говорит, как он себя чувствует. #}
+
+{% macro sprite() %}
+<svg class="sprite" width="0" height="0" aria-hidden="true" focusable="false">
+  <defs>
+    <symbol id="kind-docker" viewBox="0 0 16 16"><path d="M1.8 8.6h3.2v3.2H1.8zM6.4 8.6h3.2v3.2H6.4zM11 8.6h3.2v3.2H11zM6.4 4.2h3.2v3.2H6.4z"></path></symbol>
+    <symbol id="kind-k8s" viewBox="0 0 16 16"><path d="M8 1.6l5.1 2.4 1.2 5.5-3.5 4.4H5.2L1.7 9.5l1.2-5.5z"></path><circle cx="8" cy="8.1" r="1.9"></circle></symbol>
+    <symbol id="kind-job" viewBox="0 0 16 16"><path d="M1.5 8.4h2.9l1.9-4.6 3.1 8.6 1.9-4h3.2"></path></symbol>
+    <symbol id="kind-logs" viewBox="0 0 16 16"><path d="M2.5 4.4h11M2.5 8h7.5M2.5 11.6h9.5"></path></symbol>
+    <symbol id="kind-seen" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.2"></circle><path d="M10.2 10.2l3.6 3.6"></path></symbol>
+    <symbol id="kind-other" viewBox="0 0 16 16"><path d="M8 1.8l5.4 3.1v6.2L8 14.2l-5.4-3.1V4.9z"></path></symbol>
+    <marker id="tip" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto"><path d="M1,1.5 L9,5 L1,8.5 z"></path></marker>
+    <marker id="tip-bad" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto"><path d="M1,1.5 L9,5 L1,8.5 z"></path></marker>
+    <marker id="tip-lit" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto"><path d="M1,1.5 L9,5 L1,8.5 z"></path></marker>
+  </defs>
+</svg>
+{% endmacro %}
+
+{# Плашка сервиса на схеме. x и y это левый верхний угол. #}
+{% macro plate(n, x, y, w, h) %}
+<a class="node kind-{{ n.kind }} state-{{ n.state }}{% if n.hit_by and n.state not in ("down", "partial") %} hit{% endif %}" href="{{ n.href }}" data-name="{{ n.name }}" data-kind="{{ n.kind }}" data-state="{{ n.state }}"{% if not n.monitored %} data-unwatched{% endif %}>
+  <title>{{ n.name }}: {{ n.state_text }}{% if n.hit_by %}, обращается к {{ n.hit_by | join(", ") }}, а там авария{% endif %}{% if not n.monitored %}, мониторинг его не опрашивает{% endif %}{% if n.recent %}, алертов за сутки: {{ n.recent }}{% endif %}</title>
+  <rect class="plate" x="{{ x }}" y="{{ y }}" width="{{ w }}" height="{{ h }}" rx="12"></rect>
+  <rect class="tile" x="{{ x + 11 }}" y="{{ y + 11 }}" width="36" height="36" rx="10"></rect>
+  <use class="icon" href="#kind-{{ n.kind }}" x="{{ x + 20 }}" y="{{ y + 20 }}" width="18" height="18"></use>
+  {% if n.state in ("alert", "down", "partial") %}<circle class="halo" cx="{{ x + 45 }}" cy="{{ y + 45 }}" r="6"></circle>{% endif %}
+  <circle class="lamp" cx="{{ x + 45 }}" cy="{{ y + 45 }}" r="5.5"></circle>
+  <text class="name" x="{{ x + 59 }}" y="{{ y + 25 }}">{{ n.short }}</text>
+  <text class="sub" x="{{ x + 59 }}" y="{{ y + 43 }}">{{ n.label }}</text>
+  {% if n.recent %}
+  <rect class="count-bg" x="{{ x + w - 38 }}" y="{{ y + 11 }}" width="27" height="19" rx="9.5"></rect>
+  <text class="count" x="{{ x + w - 24.5 }}" y="{{ y + 24.5 }}" text-anchor="middle">{{ n.recent if n.recent < 100 else "99+" }}</text>
+  {% endif %}
+</a>
+{% endmacro %}
+
+{# Значок вида для обычного текста: в подписи к цветам, в списке, на странице сервиса. #}
+{% macro tile(kind, size=22) %}<svg class="kindmark kind-{{ kind }}" viewBox="0 0 36 36" width="{{ size }}" height="{{ size }}" aria-hidden="true"><rect class="tile" width="36" height="36" rx="10"></rect><use class="icon" href="#kind-{{ kind }}" x="9" y="9" width="18" height="18"></use></svg>{% endmacro %}
+
+{# Сосед одной строкой: значок вида, имя ссылкой и состояние словами. #}
+{% macro peer(name, href, node, note="") %}
+<li class="peer{% if node %} state-{{ node.state }}{% endif %}">
+  {% if node %}{{ tile(node.kind, 20) }}{% endif %}
+  {% if href %}<a href="{{ href }}">{{ name }}</a>{% else %}<span class="mono">{{ name }}</span>{% endif %}
+  {% if node %}<span class="how">{{ node.state_text }}</span>{% endif %}
+  {% if note %}<span class="seen-in" title="Связь замечена в логах: {{ note }}">замечено в логах</span>{% endif %}
+</li>
+{% endmacro %}

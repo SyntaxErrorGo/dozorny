@@ -1,41 +1,130 @@
 {% extends "base.html" %}
+{% import "_scheme.html" as scheme %}
 {% block title %}Карта системы dozorny{% endblock %}
 {% block body %}
-<main>
+<main class="mapview" data-live>
+  {{ scheme.sprite() }}
   <h1>Карта системы</h1>
   {% if not system %}
   <p class="empty">Карты пока нет. Чтобы dozorny осмотрел систему сам, поставь в конфиге
     <span class="mono">discovery.auto: true</span> при источнике <span class="mono">prometheus</span>
     или перечисли namespace в <span class="mono">discovery.namespaces</span> при источнике <span class="mono">kubernetes</span>.</p>
   {% else %}
-  <p class="lead">dozorny осмотрел систему сам {{ system.discovered_at | stamp }} UTC. Это же описание он передаёт модели вместе с алертом.</p>
+  <div class="state mood-{{ head.mood }}" data-fresh="state">
+    <p class="say">{{ head.text }}</p>
+    <p class="sum">
+      <span>Сервисов: {{ head.total }}</span>
+      <span>Связей между ними: {{ head.links }}</span>
+      {% if head.down %}<span class="bad">Не работает: {{ head.down }}</span>{% endif %}
+      {% if head.alert %}<span class="warn">Со свежим алертом: {{ head.alert }}</span>{% endif %}
+      <span>Осмотрено <time datetime="{{ system.discovered_at }}" data-when>{{ system.discovered_at | stamp }} UTC</time></span>
+    </p>
+  </div>
 
-  {% for namespace in system.namespaces %}
-  {% set kinds = system.components | selectattr("namespace", "equalto", namespace) | map(attribute="kind") | list %}
-  <h2>{% if not namespace %}{{ "Контейнеры Docker вне проектов" if "контейнер Docker" in kinds else "Сервисы, которые опрашивает мониторинг" }}{% elif "контейнер Docker" in kinds %}Проект Docker {{ namespace }}{% else %}namespace {{ namespace }}{% endif %}</h2>
-  <table class="map">
-    <thead><tr><th>Сервис</th><th>Вид</th><th>Реплик</th><th>Обращается к</th><th>Мониторинг</th><th>Лимит памяти</th></tr></thead>
-    <tbody>
-      {% for c in system.components if c.namespace == namespace %}
-      <tr>
-        <td>{{ c.name }}</td>
-        <td>{{ c.kind }}</td>
-        <td class="mono">{{ c.replicas if c.replicas is not none else '' }}{% if c.down %} <span class="blind">{{ "не работает" if c.kind == "контейнер Docker" else "не отвечает" }} {{ c.down }}</span>{% endif %}</td>
-        <td>{% for dep in c.depends_on %}<span class="arrow">→</span> {{ dep }}{% if dep in c.learned %} <small title="{{ c.learned[dep] }}">замечено в логах</small>{% endif %}{% if not loop.last %}<br>{% endif %}{% else %}<span class="muted">не видно</span>{% endfor %}</td>
-        <td>{% if c.metrics_jobs %}<span class="mono">{{ c.metrics_jobs | join(', ') }}</span>{% else %}<span class="blind">не опрашивается</span>{% endif %}</td>
-        <td class="mono">{% for name, limit in c.memory_limits.items() %}{{ name }} {{ limit }}{% if not loop.last %}<br>{% endif %}{% endfor %}</td>
-      </tr>
-      {% endfor %}
-    </tbody>
-  </table>
-  {% set rules = system.alerts | selectattr('namespace', 'equalto', namespace) | list %}
-  {% if rules %}
-  <h2>Алерты мониторинга{% if namespace %} для {{ namespace }}{% endif %}</h2>
-  <div class="alerts">{% for a in rules %}<span title="{{ a.summary }}">{{ a.name }}</span>{% endfor %}</div>
-  {% endif %}
+  <details class="legend" id="legend" open>
+    <summary>Как читать карту</summary>
+    <p><span class="about">Вид</span>
+      {% for k in head.kinds %}<span class="pick" data-pick="kind" data-value="{{ k.key }}" title="{{ k.name }}: {{ k.hint }}">{{ scheme.tile(k.key, 18) }} {{ k.name }} <i>{{ k.count }}</i></span>{% endfor %}
+    </p>
+    <p><span class="about">Сейчас</span>
+      <span class="pick" data-pick="state" data-value="ok"><b class="lamp state-ok"></b> работает</span>
+      <span class="pick" data-pick="state" data-value="alert"><b class="lamp state-alert"></b> только что был алерт</span>
+      <span class="pick" data-pick="state" data-value="down"><b class="lamp state-down"></b> не работает</span>
+      <span class="pick" data-pick="state" data-value="unknown"><b class="lamp state-unknown"></b> неизвестно</span>
+      {% if head.unwatched %}<span class="pick" data-pick="unwatched" data-value="1" title="По такому сервису алертов не будет: Prometheus о нём не знает">без мониторинга <i>{{ head.unwatched }}</i></span>{% endif %}
+    </p>
+    <p><span class="about">Связи</span>
+      <span title="Стрелка идёт от сервиса к тому, к кому он обращается"><b class="line"></b> кто к кому обращается</span>
+      <span><b class="line learned"></b> замечена в логах</span>
+      <span><b class="line broken"></b> ведёт к упавшему</span>
+      <span><b class="num">3</b> алертов за сутки</span>
+    </p>
+    <p class="tip" hidden>Наведи на сервис, чтобы увидеть его связи. Нажми, чтобы узнать о нём больше. Нажми на подпись выше, чтобы на карте остались только такие сервисы.</p>
+  </details>
+
+  <div data-fresh="map">
+  <div class="groups">
+  {% for g in groups %}
+  {% set linked = g.nodes | rejectattr("loose") | list %}
+  {% set loose = g.nodes | selectattr("loose") | list %}
+  <section class="group{% if linked or loose | length > 3 %} wide{% endif %}" data-group="{{ g.namespace }}">
+    <h2>{{ g.title }} <span>{{ g.nodes | length }}</span>{% if g.trouble %} <b>не в порядке: {{ g.trouble }}</b>{% endif %}</h2>
+    <div class="board">
+      {% if linked %}
+      <div class="scheme">
+        <svg viewBox="0 0 {{ g.width }} {{ g.height }}" width="{{ g.width }}" height="{{ g.height }}" role="group" aria-label="Схема: {{ g.title }}">
+          {% for e in g.edges %}
+          <path class="edge{% if e.learned %} learned{% endif %}{% if e.broken %} broken{% endif %}" d="{{ e.d }}" marker-end="url(#tip{% if e.broken %}-bad{% endif %})" data-from="{{ e.source }}" data-to="{{ e.target }}"></path>
+          {% endfor %}
+          {% for n in linked %}{{ scheme.plate(n, n.x, n.y, g.node_w, g.node_h) }}{% endfor %}
+        </svg>
+      </div>
+      {% endif %}
+      {% if loose %}
+      <div class="loose">
+        {% if linked %}<p>Без связей с другими</p>{% endif %}
+        <div class="scheme tiles">
+          {% for n in loose %}
+          <svg viewBox="0 0 {{ g.node_w }} {{ g.node_h }}" width="{{ g.node_w }}" height="{{ g.node_h }}" role="group" aria-label="{{ n.name }}">{{ scheme.plate(n, 0, 0, g.node_w, g.node_h) }}</svg>
+          {% endfor %}
+        </div>
+      </div>
+      {% endif %}
+      <aside class="inspector" aria-live="polite" hidden></aside>
+    </div>
+
+    <details class="roster" id="list-{{ g.namespace or 'none' }}">
+      <summary>Все сервисы списком <em>{{ g.nodes | length }}</em></summary>
+      <ul>
+        {% for n in g.nodes %}
+        {% set c = n.component %}
+        <li class="svc" data-card="{{ n.name }}">
+          <p class="svc-head">{{ scheme.tile(n.kind, 22) }} <a href="{{ n.href }}">{{ n.name }}</a></p>
+          <p class="badges">
+            <span class="badge kind-{{ n.kind }}">{{ n.kind_name | cap }}</span>
+            <span class="badge st-{{ n.state }}">{{ n.state_text | cap }}</span>
+            {% if not n.monitored %}<span class="badge b-none">Без мониторинга</span>{% endif %}
+          </p>
+          <dl>
+            {% if n.hit_by %}<div class="warn"><dt>Под ударом</dt><dd>обращается к {{ n.hit_by | join(", ") }}, а там авария</dd></div>{% endif %}
+            <div><dt>Обращается к</dt><dd>{{ n.needs | join(", ") or "ни к кому" }}</dd></div>
+            <div><dt>К нему обращаются</dt><dd>{{ n.needed_by | join(", ") or "никто" }}</dd></div>
+            <div><dt>Алертов за сутки</dt><dd>{{ n.recent or "не было" }}</dd></div>
+            {% if n.replicas is not none %}<div><dt>Экземпляров</dt><dd>{{ n.replicas }}</dd></div>{% endif %}
+            {% if c.images %}<div><dt>Образ</dt><dd class="mono">{{ c.images | join(", ") }}</dd></div>{% endif %}
+            {% if c.metrics_jobs %}<div><dt>Метрики</dt><dd class="mono">{{ c.metrics_jobs | join(", ") }}</dd></div>{% endif %}
+          </dl>
+          <a class="more" href="{{ n.href }}">Открыть страницу сервиса</a>
+        </li>
+        {% endfor %}
+      </ul>
+    </details>
+    {% if g.alerts %}
+    <details class="roster" id="rules-{{ g.namespace or 'none' }}">
+      <summary>Правила алертов в мониторинге <em>{{ g.alerts | length }}</em></summary>
+      <ul class="rules">
+        {% for a in g.alerts %}<li><b>{{ a.name }}</b>{% if a.summary %} <span>{{ a.summary }}</span>{% endif %}</li>{% endfor %}
+      </ul>
+    </details>
+    {% endif %}
+  </section>
   {% endfor %}
+  </div>
 
-  <p class="meta">Связи между сервисами берутся из открытых настроек контейнеров в Kubernetes и из ошибок подключения в логах: если сервис не смог достучаться до соседа, dozorny это запоминает. Связь, которая ни разу не ломалась и нигде не записана, на карте не появится.</p>
+  <section class="group">
+    <h2>Что менялось за сутки</h2>
+    {% if changes %}
+    <ul class="changes">
+      {% for ch in changes %}
+      <li><time datetime="{{ ch.at }}" data-when>{{ ch.at | stamp }} UTC</time> <span><b>{{ ch.name or ch.namespace }}</b> {{ ch.text }}</span></li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="hint">За сутки dozorny не заметил изменений: никто не перезапускался, образы и лимиты прежние.</p>
+    {% endif %}
+  </section>
+  </div>
+
   {% for note in system.notes %}<p class="error">{{ note }}</p>{% endfor %}
   {% endif %}
 </main>

@@ -8,7 +8,7 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 import httpx
@@ -29,18 +29,22 @@ class DockerConfig(BaseModel):
     url: str
     # Только контейнеры этого проекта docker compose. Пусто: все контейнеры машины.
     project: str | None = None
-    title: str = "Docker: состояние контейнеров сервиса и тех, от кого он зависит (время в UTC)"
+    title: str = "Docker: что не так с контейнерами (время в UTC)"
     timeout_s: float = Field(default=10, gt=0)
 
 
-def _clock(value: str | None) -> str:
-    """Время из ответа Docker как ЧЧ:ММ:СС. Пусто, если контейнер ни разу не запускался или не останавливался."""
+def _when(value: str | None) -> datetime | None:
+    """Время из ответа Docker. None, если контейнер ни разу не запускался или не останавливался."""
     if not value or value.startswith("0001"):
-        return ""
+        return None
     try:
-        return f"{datetime.fromisoformat(value[:19] + '+00:00'):%H:%M:%S}"
+        return datetime.fromisoformat(value[:19] + "+00:00")
     except ValueError:
-        return ""
+        return None
+
+
+# Что значит код выхода: по нему видно, упал контейнер сам или его остановили.
+EXIT_CODES = {0: "завершился сам или остановлен командой", 137: "убит сигналом KILL", 143: "остановлен сигналом TERM"}
 
 
 def _memory(limit: int) -> str:
@@ -63,7 +67,7 @@ class _Box:
         self.exit_code = state.get("ExitCode")
         self.oom = bool(state.get("OOMKilled"))
         self.health = str((state.get("Health") or {}).get("Status", ""))
-        self.started, self.finished = _clock(state.get("StartedAt")), _clock(state.get("FinishedAt"))
+        self.started, self.finished = _when(state.get("StartedAt")), _when(state.get("FinishedAt"))
         self.restarts = int(inspected.get("RestartCount") or 0)
         self.memory = _memory(int((inspected.get("HostConfig") or {}).get("Memory") or 0))
         # Переменные окружения нужны один раз: понять, к кому сервис обращается. Дальше они не хранятся.
@@ -88,22 +92,20 @@ class _Box:
                     break
         return found
 
-    def line(self) -> str:
-        if self.running:
-            facts = [f"работает с {self.started}" if self.started else "работает"]
-            if self.health and self.health != "healthy":
-                facts.append(f"проверка здоровья: {self.health}")
-        else:
-            facts = [f"НЕ РАБОТАЕТ ({self.status})"]
-            if self.finished:
-                facts.append(f"остановлен в {self.finished} с кодом {self.exit_code}")
+    def trouble(self, start: datetime) -> str:
+        """Что с контейнером не так, одной фразой. Пусто, если он просто работает: о таком модели знать незачем."""
+        if not self.running:
+            when = f" в {self.finished:%H:%M:%S}" if self.finished else ""
             if self.oom:
-                facts.append("убит за превышение памяти (OOMKilled)")
-        if self.restarts:
-            facts.append(f"перезапусков {self.restarts}")
-        if self.memory:
-            facts.append(f"лимит памяти {self.memory}")
-        return f"{self.service} (контейнер {self.name}): " + ", ".join(facts)
+                return f"контейнер убит за превышение памяти{when} (OOMKilled)"
+            code = self.exit_code if isinstance(self.exit_code, int) else 0
+            return f"контейнер остановлен{when}, код выхода {code}: {EXIT_CODES.get(code, 'упал с ошибкой')}"
+        if self.started and self.started >= start:
+            why = ", до этого убит за превышение памяти (OOMKilled)" if self.oom else ""
+            return f"контейнер перезапущен в {self.started:%H:%M:%S}, всего перезапусков {self.restarts}{why}"
+        if self.health == "unhealthy":
+            return "контейнер работает, но не проходит проверку здоровья"
+        return ""
 
 
 class DockerCollector:
@@ -141,13 +143,23 @@ class DockerCollector:
         mine = [b for b in boxes if b.service in subjects or b.name in subjects]
         if not mine:
             return []  # алерт не про контейнер этой машины
-        wanted = {b.service for b in mine}
+        own = {b.service for b in mine}
+        needed: set[str] = set()
         for box in mine:
-            wanted.update(self._needs(box, boxes))
+            needed.update(self._needs(box, boxes))
         projects = {b.project for b in mine}
-        shown = [b for b in boxes if b.service in wanted and b.project in projects]
-        lines = [b.line() for b in sorted(shown, key=lambda b: (b.service not in {m.service for m in mine}, b.service))]
-        return [Evidence(self.name, self.cfg.title, "\n".join(lines), {"containers": len(shown)})]
+        lines = []
+        # Сначала сам сервис, потом те, от кого он зависит. Попадают только те, с кем что-то не так.
+        for box in sorted(boxes, key=lambda b: (b.service not in own, b.service)):
+            if box.project not in projects or box.service not in own | needed:
+                continue
+            trouble = box.trouble(start)
+            if trouble:
+                whose = "" if box.service in own else f", от которого зависит {', '.join(sorted(own))}"
+                lines.append(f"{box.service}{whose}: {trouble}")
+        if not lines:
+            return []  # все контейнеры работают как обычно: модели об этом знать незачем
+        return [Evidence(self.name, self.cfg.title, "\n".join(lines), {"containers": len(lines)})]
 
     async def discover(self, system_map: SystemMap) -> None:
         boxes = await self._boxes()
@@ -161,6 +173,8 @@ class DockerCollector:
             component.replicas = (component.replicas or 0) + 1
             if not box.running:
                 component.down += 1
+            if box.started and box.started.isoformat() > component.started_at:
+                component.started_at = box.started.isoformat()
             if box.image and box.image not in component.images:
                 component.images.append(box.image)
             if box.memory:
@@ -168,3 +182,70 @@ class DockerCollector:
             for need in self._needs(box, boxes):
                 if need not in component.depends_on:
                     component.depends_on.append(need)
+
+
+class DockerAlerts:
+    """Присмотр за контейнерами: dozorny сам замечает, что контейнер упал, и заводит по нему расследование.
+
+    Так под присмотром оказывается всё, что видно в Docker, даже то, что мониторинг не опрашивает.
+    Тревога поднимается только по тому, что случилось само: убит за память, упал с ошибкой, перезапускается
+    по кругу, не проходит проверку здоровья. Контейнер, остановленный командой, тревогой не считается.
+    Лежит рядом с источником, потому что читает те же ответы Docker.
+    """
+
+    name = "docker"
+    FRESH = timedelta(minutes=15)  # старые падения не поднимаем: при первом запуске их может быть много
+    LOOP = 3  # столько перезапусков подряд это уже не случайность
+
+    def __init__(
+        self,
+        url: str,
+        project: str | None = None,
+        timeout_s: float = 10,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ):
+        cfg = DockerConfig(type="docker", url=url, project=project, timeout_s=timeout_s)
+        self._source = DockerCollector(cfg, transport)
+        # С какого момента у контейнера тянется беда. Контейнер, который падает и перезапускается по кругу,
+        # это одна беда, а не новая на каждом круге: расследование по ней нужно одно.
+        self._since: dict[str, datetime] = {}
+
+    def _trouble(self, box: _Box, now: datetime) -> tuple[str, str, datetime] | None:
+        """Название беды, её важность и когда она случилась. None, если с контейнером всё в порядке."""
+        if not box.running:
+            if box.finished is None or now - box.finished > self.FRESH:
+                return None
+            if box.oom:
+                return "Контейнер убит за превышение памяти", "critical", box.finished
+            if isinstance(box.exit_code, int) and box.exit_code not in (0, 137, 143):
+                return "Контейнер упал с ошибкой", "critical", box.finished
+            return None  # остановлен штатно: это чьё-то решение, а не авария
+        if box.restarts >= self.LOOP and box.started and now - box.started <= self.FRESH:
+            return "Контейнер перезапускается по кругу", "high", box.started
+        if box.health == "unhealthy" and box.started:
+            return "Контейнер не проходит проверку здоровья", "warning", box.started
+        return None
+
+    async def firing(self) -> list[Alert]:
+        now = datetime.now(UTC)
+        alerts = []
+        troubled = set()
+        for box in await self._source._boxes():
+            found = self._trouble(box, now)
+            if found is None:
+                continue
+            title, severity, at = found
+            troubled.add(box.name)
+            since = self._since.setdefault(box.name, at)
+            if box.restarts >= self.LOOP:
+                # падает и поднимается снова: называем это одним именем, на каком бы шаге круга его ни застали
+                title, severity = "Контейнер перезапускается по кругу", "high"
+            labels = {"alertname": title, "service": box.service, "container": box.name, "severity": severity}
+            labels["source"] = "docker"
+            if box.project:
+                labels["project"] = box.project
+            summary = f"{title}: {box.service} ({box.trouble(at - self.FRESH) or box.status})"
+            alerts.append(Alert(title, "firing", labels, {"summary": summary}, since, f"docker:{box.name}"))
+        for name in set(self._since) - troubled:
+            del self._since[name]  # беда кончилась: следующая будет новой
+        return alerts

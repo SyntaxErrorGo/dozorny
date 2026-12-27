@@ -20,10 +20,10 @@ from fastapi.staticfiles import StaticFiles
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 from .. import config, wiring
-from ..core import links
+from ..core import changes, links
 from ..core.incident import times_word
 from ..wiring import Deps
-from . import probe
+from . import graph, probe
 
 HERE = Path(__file__).parent
 COOKIE = "dozorny_session"
@@ -41,6 +41,7 @@ STAT = {
     "problems": "проблем",
     "alerts": "алертов",
     "containers": "контейнеров",
+    "changes": "изменений",
 }
 STATE = {
     "queued": (
@@ -228,6 +229,64 @@ def _glyph(item: dict[str, Any]) -> tuple[str, str, str]:
     return "Не подтверждено", "bad", "ни одно доказательство модели в собранных данных не нашлось"
 
 
+def _trust(item: dict[str, Any]) -> dict[str, Any]:
+    """Насколько выводу можно верить, словами: что показала проверка цитат и что модель говорит о себе сама."""
+    diagnosis = item.get("diagnosis") or {}
+    total, found = item["quotes_total"], item["quotes_verified"]
+    confidence = diagnosis.get("confidence") or ""
+    if not total:
+        tone, title = "bad", "Доказательств нет"
+        text = "Модель не привела ни одной цитаты, проверить её вывод нечем."
+    elif not found:
+        tone, title = "bad", "Не верь на слово"
+        text = f"Ни одна цитата из {total} в собранных данных не нашлась. Вывод может быть выдумкой."
+    elif found < total:
+        tone, title = "doubt", "Проверь сам"
+        text = f"В собранных данных нашлись не все цитаты: {found} из {total}. Остальное модель могла додумать."
+    else:
+        # Найденная цитата значит, что факт настоящий. Верно ли из фактов выведена причина, говорит строка ниже.
+        tone, title = "sure", "Вывод опирается на настоящие данные"
+        text = f"Все цитаты нашлись в собранных данных: {found} из {total}."
+    silent = [ev["source"] for ev in item["evidence"] if not ev["ok"]]
+    return {
+        "tone": tone,
+        "title": title,
+        "text": text,
+        "confidence": confidence,
+        "reason": diagnosis.get("confidence_reason") or "",
+        "marks": [bool(c.get("verified")) for c in diagnosis.get("evidence") or []][:12],
+        "silent": silent,
+    }
+
+
+def _changes_before(item: dict[str, Any]) -> list[dict[str, str]]:
+    """Что менялось в системе перед алертом. Берётся из тех же данных, что видела модель: строки «время имя: что»."""
+    found = []
+    for ev in item["evidence"]:
+        if ev["source"] != changes.SOURCE or ev["title"] != changes.TITLE:
+            continue
+        for line in ev["text"].splitlines():
+            clock, _, rest = line.partition(" ")
+            name, _, text = rest.partition(": ")
+            found.append({"clock": clock, "name": name if text else "", "text": text or rest})
+    return found
+
+
+def _place(system: Any, labels: dict[str, str], now: datetime) -> dict[str, Any] | None:
+    """Сервис из алерта на карте системы: он сам и те, к кому он обращается, с их состоянием сейчас."""
+    if system is None:
+        return None
+    keys = list(graph.incidents_by_service(system, [{"labels": labels}]))
+    if not keys:
+        return None
+    namespace, name = keys[0]
+    nodes = {n["name"]: n for g in graph.view(system, [], now) if g["namespace"] == namespace for n in g["nodes"]}
+    node = nodes.get(name)
+    if node is None:
+        return None
+    return {"node": node, "needs": [nodes[d] for d in node["needs"] if d in nodes]}
+
+
 def _plural(n: int, one: str, few: str, many: str) -> str:
     if n % 10 == 1 and n % 100 != 11:
         return one
@@ -407,6 +466,7 @@ env.filters.update(
     confidence=lambda v: CONFIDENCE.get(v, v),
     verdict=lambda v: VERDICT.get(v, v),
     stat=lambda v: STAT.get(v, v),
+    cap=lambda v: str(v)[:1].upper() + str(v)[1:],  # capitalize из jinja портит имена вроде StatefulSet
 )
 
 
@@ -550,11 +610,18 @@ def mount_ui(app: FastAPI, deps: Deps) -> None:
         # Прошлые случаи читаются при каждом открытии: оценки дежурных к ним могли появиться позже.
         now = datetime.now(UTC)
         total, cases = store.history(item["fingerprint"], investigation_id, now - timedelta(days=HISTORY_DAYS), 5)
+        system = links.current_map(store)
+        trail = _trail(item)
         return page(
             "investigation.html",
             nav="feed",
             item=item,
-            trail=_trail(item),
+            trail=trail,
+            trail_bad=sum(1 for step in trail["steps"] if step["mark"] == "bad") if trail else 0,
+            trust=_trust(item),
+            changed=_changes_before(item),
+            place=_place(system, item["alert"]["labels"], now),
+            has_map=system is not None,
             past_total=total,
             past=cases,
             past_days=HISTORY_DAYS,
@@ -577,4 +644,60 @@ def mount_ui(app: FastAPI, deps: Deps) -> None:
         if not signed_in(request):
             return to("/login")
         system = links.current_map(store)
-        return page("map.html", nav="map", system=system.to_json() if system else None)
+        if system is None:
+            return page("map.html", nav="map", system=None, groups=[], changes=[])
+        now = datetime.now(UTC)
+        groups = graph.view(system, store.recent(200), now)
+        return page(
+            "map.html",
+            nav="map",
+            system=system.to_json(),
+            groups=groups,
+            head=graph.headline(groups),
+            # что менялось за сутки, свежее сверху
+            changes=store.changes(now - timedelta(hours=24), limit=30)[::-1],
+        )
+
+    @app.get("/service", include_in_schema=False)
+    async def service(request: Request) -> Response:
+        if not signed_in(request):
+            return to("/login")
+        namespace, name = request.query_params.get("ns", ""), request.query_params.get("name", "")
+        system = links.current_map(store)
+        component = system.component(namespace, name) if system else None
+        if system is None or component is None:
+            return to("/map")
+        now = datetime.now(UTC)
+        items = graph.incidents_by_service(system, store.recent(200)).get((namespace, name), [])
+        for item in items:
+            _decorate(item)
+        peers = [c for c in system.components if c.namespace == namespace]
+        (group,) = [g for g in graph.view(system, store.recent(200), now) if g["namespace"] == namespace]
+        nodes = {n["name"]: n for n in group["nodes"]}
+        node = nodes[name]
+        return page(
+            "service.html",
+            nav="map",
+            c=component,
+            node=node,
+            group=group["title"],
+            needs=[
+                {
+                    "name": d,
+                    "href": graph.href(namespace, d) if system.component(namespace, d) else "",
+                    "seen": component.learned.get(d, ""),
+                    "node": nodes.get(d),
+                }
+                for d in component.depends_on
+            ],
+            needed_by=[
+                {"name": p.name, "href": graph.href(namespace, p.name), "node": nodes.get(p.name)}
+                for p in peers
+                if name in p.depends_on
+            ],
+            incidents=items[:20],
+            changes=[
+                r for r in store.changes(now - timedelta(days=7)) if (r["namespace"], r["name"]) == (namespace, name)
+            ][::-1],
+            exporter=graph.exporter_hint(component.images) if not component.metrics_jobs else "",
+        )

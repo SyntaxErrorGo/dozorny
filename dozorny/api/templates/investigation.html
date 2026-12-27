@@ -1,23 +1,21 @@
 {% extends "base.html" %}
+{% import "_scheme.html" as scheme %}
 {% block title %}№{{ item.id }} {{ item.alert_name }}, dozorny{% endblock %}
 {% block body %}
 {% set d = item.diagnosis %}
-{% set down = item.evidence | rejectattr("ok") | list | length %}
+{% set done = item.status == "done" and not item.merged_into %}
 <main{% if item.status in ('queued', 'running') %} data-live{% endif %}>
+  {{ scheme.sprite() }}
   <div data-fresh="all">
   <p class="crumbs"><a class="back" href="/">← Все расследования</a><span>Расследование №{{ item.id }}</span></p>
 
   <header class="alert">
     <h1>{{ item.title }}</h1>
     <p class="when">
-      Сработал <time datetime="{{ item.alert.starts_at }}" data-when>{{ item.alert.starts_at | stamp }} UTC</time>{% if item.window_start %}, данные собраны за {{ item.window_start | clock }}–{{ item.window_end | clock }} UTC{% endif %}
+      {% if item.severity.name %}<span class="badge s-{{ item.severity.rank }}" title="Важность из мониторинга: {{ item.severity.raw }}">{{ item.severity.name }}</span>{% endif %}
+      <span>Сработал <time datetime="{{ item.alert.starts_at }}" data-when>{{ item.alert.starts_at | stamp }} UTC</time></span>
+      {% if place %}<span>сервис <a href="{{ place.node.href }}">{{ place.node.name }}</a></span>{% endif %}
     </p>
-    <p class="labels" title="Нажми на метку, чтобы скопировать её">
-      {% if item.title != item.alert_name %}<button type="button" data-copy="{{ item.alert_name }}">{{ item.alert_name }}</button>{% endif %}
-      {% for key, value in item.alert.labels.items() if key != "alertname" %}<button type="button" data-copy="{{ key }}={{ value }}">{{ key }}: {{ value }}</button>{% endfor %}
-    </p>
-    {% set extra = item.alert.annotations.values() | reject("equalto", item.title) | list %}
-    {% if extra %}<p class="note">{{ extra | join(" ") }}</p>{% endif %}
     {% if item.merged %}
     <p class="note">Вместе с ним загорелись и разобраны здесь же:
       {% for m in item.merged %}<a href="/investigations/{{ m.id }}">{{ m.alert_name }}</a>{% if not loop.last %}, {% endif %}{% endfor %}.
@@ -25,180 +23,271 @@
     {% endif %}
   </header>
 
-  <section class="verdict v-{{ item.glyph_class }}" aria-label="Вывод">
-    <p class="badges">
-      {% if item.severity.name %}<span class="badge s-{{ item.severity.rank }}" title="Важность из мониторинга: {{ item.severity.raw }}">{{ item.severity.name }}</span>{% endif %}
-      <span class="badge b-{{ item.glyph_class }}" title="{{ item.glyph_title }}">{{ item.glyph }}</span>
-    </p>
-    {% if d %}
-    <p class="said">{{ d.cause }}</p>
-    {% if item.key_quote %}<p class="seen" title="Строка из собранных данных, на которую опирается вывод">{{ item.key_quote }}</p>{% endif %}
-    <dl class="meters">
-      <div><dt>Уверенность</dt><dd class="conf-{{ d.confidence }}">{{ d.confidence | confidence | capitalize }}</dd></div>
-      <div><dt>Подтверждено данными</dt><dd>{{ item.quotes_verified }} из {{ item.quotes_total }}</dd></div>
-      {% if item.took %}<div><dt>Разбор занял</dt><dd>{{ item.took }}</dd></div>{% endif %}
-      {% if past_total %}<div><dt>Раньше срабатывал</dt><dd><a href="#past">{{ past_total }} {{ past_word }} за {{ past_days }} дней</a></dd></div>{% endif %}
-    </dl>
-    {% elif item.merged_into %}
-    <p class="said">Разобран вместе с <a href="/investigations/{{ item.merged_into }}">расследованием №{{ item.merged_into }}</a></p>
-    <p class="hint">{{ item.state_hint }}</p>
-    {% else %}
-    <p class="hint">{{ item.state_hint }}</p>
-    {% endif %}
-
-    {% if d and item.status == "done" and not item.merged_into %}
-    <form class="rate" method="post" action="/investigations/{{ item.id }}/feedback" aria-label="Причина названа верно?">
-      <span class="ask">Причина названа верно?</span>
-      <button type="submit" name="verdict" value="correct">Верно</button>
-      <button type="submit" name="verdict" value="partial">Частично</button>
-      <button type="submit" name="verdict" value="wrong">Неверно</button>
-      <input type="text" name="comment" maxlength="2000" placeholder="Что было на самом деле" aria-label="Комментарий к оценке">
-    </form>
-    {% if item.feedback %}
-    <ul class="rated">
-      {% for f in item.feedback %}
-      <li><span class="verdict-{{ f.verdict }}">Оценка: {{ f.verdict | verdict }}</span>{% if f.comment %}: {{ f.comment }}{% endif %} <span class="dim">{{ f.created_at | stamp }}</span></li>
-      {% endfor %}
-    </ul>
-    {% endif %}
-    {% endif %}
-  </section>
-
-  <nav class="tabs" data-tabs aria-label="Подробности расследования">
-    {% if d and d.evidence %}<a href="#proof">Почему так решил <span>{{ d.evidence | length }}</span></a>{% endif %}
-    {% if item.checks %}<a href="#checks">Что проверить <span>{{ item.checks | length }}</span></a>{% endif %}
-    {% if trail %}<a href="#trail">Как шло расследование{% if trail.steps | selectattr("mark", "equalto", "bad") | list %} <b title="На одном из шагов что-то пошло не так">!</b>{% endif %}</a>{% endif %}
-    {% if item.evidence %}<a href="#data">Собранные данные <span>{{ item.evidence | length }}</span>{% if down %} <b title="Не все источники ответили">!</b>{% endif %}</a>{% endif %}
-    {% if item.prompt or item.answer %}<a href="#model">Разговор с моделью</a>{% endif %}
-    {% if item.report %}<a href="#report">Отчёт текстом</a>{% endif %}
-    {% if past_total %}<a href="#past">Раньше <span>{{ past_total }}</span></a>{% endif %}
-  </nav>
-
-  {% if d and d.evidence %}
-  <section class="panel" id="proof">
-    <h2>Доказательства</h2>
-    {% if d.confidence_reason %}<p class="hint">Модель о своей уверенности: {{ d.confidence_reason }}</p>{% endif %}
-    <ul class="proof">
-      {% for c in d.evidence %}
-      <li class="{{ 'yes' if c.verified else 'no' }}">
-        <span class="stamp">{{ 'Подтверждено' if c.verified else 'Не найдено' }}</span>
+  <div class="case">
+    {# 1. Причина одной фразой и насколько ей можно верить #}
+    <section class="verdict v-{{ item.glyph_class }}" aria-label="Вывод">
+      <p class="badges">
+        <span class="badge b-{{ item.glyph_class }}" title="{{ item.glyph_title }}">{{ item.glyph }}</span>
+        {% if d and item.took %}<span class="aside">разбор занял {{ item.took }}</span>{% endif %}
+      </p>
+      {% if d %}
+      <p class="said">{{ d.cause }}</p>
+      {% if item.key_quote %}
+      <p class="seen"><span>Видно по этой строке из данных</span>{{ item.key_quote }}</p>
+      {% endif %}
+      <dl class="trust t-{{ trust.tone }}">
         <div>
-          <p class="claim">{{ c.claim }}</p>
-          {% if c.quote %}<blockquote>{{ c.quote }}</blockquote>{% endif %}
-          <p class="why">
-            {% if c.verified %}цитата найдена в собранных данных{% if c.note %}, {{ c.note }}{% endif %}
-            {% else %}{{ c.note or 'цитаты нет в собранных данных' }}{% endif %}
-          </p>
+          <dt>Насколько верить</dt>
+          <dd>
+            <strong>{{ trust.title }}</strong>
+            <span class="marks" aria-hidden="true">{% for ok in trust.marks %}<i class="{{ 'yes' if ok else 'no' }}"></i>{% endfor %}</span>
+            <span class="more">{{ trust.text }}{% if d.evidence %} <a href="#proof">Посмотреть цитаты</a>{% endif %}</span>
+          </dd>
         </div>
-      </li>
-      {% endfor %}
-    </ul>
-  </section>
-  {% endif %}
+        {% if trust.confidence %}
+        <div>
+          <dt>Уверенность модели</dt>
+          <dd><strong class="conf-{{ trust.confidence }}">{{ trust.confidence | confidence | cap }}</strong>
+            {% if trust.reason %}<span class="more">Её объяснение: {{ trust.reason }}</span>{% endif %}</dd>
+        </div>
+        {% endif %}
+        {% if trust.silent %}
+        <div class="gap">
+          <dt>Чего не хватило</dt>
+          <dd><strong>{{ "Не ответил источник" if trust.silent | length == 1 else "Не ответили источники" }}: {{ trust.silent | join(", ") }}</strong>
+            <span class="more">Вывод сделан без {{ "его" if trust.silent | length == 1 else "их" }} данных.</span></dd>
+        </div>
+        {% endif %}
+      </dl>
+      {% elif item.merged_into %}
+      <p class="said">Разобран вместе с <a href="/investigations/{{ item.merged_into }}">расследованием №{{ item.merged_into }}</a></p>
+      <p class="hint">{{ item.state_hint }}</p>
+      {% else %}
+      <p class="hint">{{ item.state_hint }}</p>
+      {% endif %}
+    </section>
 
-  {% if item.checks %}
-  <section class="panel" id="checks">
-    <h2>Что проверить{% if item.playbook %}, плейбук {{ item.playbook }}{% endif %}</h2>
-    <p class="hint">Команды написал человек в плейбуке{% if item.playbook %} {{ item.playbook }}{% endif %}, модель только выбрала подходящие.</p>
-    <ol class="checks">
-      {% for check in item.checks %}
-      <li>
-        <div class="title"><span>{{ check.title }}</span><button type="button" data-copy="{{ check.command }}">Скопировать</button></div>
-        <pre>{{ check.command }}</pre>
-      </li>
-      {% endfor %}
-    </ol>
-  </section>
-  {% endif %}
-
-  {% if trail %}
-  <section class="panel" id="trail">
-    <h2>Как шло расследование</h2>
-    {% if trail.bar %}
-    <div class="timebar">
-      <svg viewBox="0 0 100 4" preserveAspectRatio="none" role="img" aria-label="На что ушло время: {% for b in trail.bar %}{{ b.name }} {{ b.took }}{% if not loop.last %}, {% endif %}{% endfor %}">
-        {% for b in trail.bar %}<rect class="t-{{ b.key }}" x="{{ b.x }}" y="0" width="{{ b.width }}" height="4"></rect>{% endfor %}
-      </svg>
-      <p>{% for b in trail.bar %}<span class="k-{{ b.key }}">{{ b.name }} {{ b.took }}</span>{% endfor %}</p>
-    </div>
+    {# 2. Что делать прямо сейчас #}
+    {% if item.checks %}
+    <section class="block" id="checks">
+      <h2>Что проверить сейчас</h2>
+      <p class="hint">Команды написал человек в плейбуке{% if item.playbook %} <span class="mono">{{ item.playbook }}</span>{% endif %}, модель только выбрала подходящие. Запускай сверху вниз.</p>
+      {% set first = 4 if item.checks | length > 5 else 5 %}
+      <ol class="checks">
+        {% for check in item.checks[:first] %}
+        <li>
+          <div class="title"><span class="n">{{ loop.index }}</span><span>{{ check.title }}</span><button type="button" data-copy="{{ check.command }}">Скопировать</button></div>
+          <pre>{{ check.command }}</pre>
+        </li>
+        {% endfor %}
+      </ol>
+      {% if item.checks | length > first %}
+      <details class="fold" id="more-checks">
+        <summary>Ещё проверки <em>{{ item.checks | length - first }}</em></summary>
+        <ol class="checks">
+          {% for check in item.checks[first:] %}
+          <li>
+            <div class="title"><span class="n">{{ loop.index + first }}</span><span>{{ check.title }}</span><button type="button" data-copy="{{ check.command }}">Скопировать</button></div>
+            <pre>{{ check.command }}</pre>
+          </li>
+          {% endfor %}
+        </ol>
+      </details>
+      {% endif %}
+    </section>
+    {% elif d and done %}
+    <section class="block" id="checks">
+      <h2>Что проверить сейчас</h2>
+      <p class="hint">Готовых команд нет: под этот алерт не написан плейбук, а сама модель команды не сочиняет.</p>
+    </section>
     {% endif %}
-    <ol class="trail">
-      {% for step in trail.steps %}
-      <li class="{{ step.mark }}">
-        <span class="name">{{ step.name }}</span>
-        <span class="text">{{ step.text }}
-          {% if step.sources %}
-          <span class="sources">
-            {% for ev in step.sources %}
-            <span class="{{ 'ok' if ev.ok else 'bad' }}">{{ ev.source }}: {% if not ev.ok %}не ответил{% elif ev.stats %}{% for key, value in ev.stats.items() %}{{ key | stat }} {{ value }}{% if not loop.last %}, {% endif %}{% endfor %}{% else %}ответил{% endif %}</span>
-            {% endfor %}
-          </span>
-          {% endif %}
-        </span>
-        <span class="took">{{ step.took or '' }}</span>
-      </li>
-      {% endfor %}
-    </ol>
-  </section>
-  {% endif %}
 
-  {% if item.evidence %}
-  <section class="panel" id="data">
-    <h2>Собранные данные</h2>
-    <p class="hint">Это всё, что видела модель. Цитаты сверяются с этим текстом.</p>
-    {% for ev in item.evidence %}
-    <details open>
-      <summary>
-        {{ ev.title }}
-        {% if not ev.ok %}<span class="down">источник не ответил</span>
-        {% elif ev.stats %}<em>{% for key, value in ev.stats.items() %}{{ key | stat }} {{ value }}{% if not loop.last %}, {% endif %}{% endfor %}</em>{% endif %}
-      </summary>
-      <pre>{{ ev.text }}</pre>
-    </details>
-    {% endfor %}
-  </section>
-  {% endif %}
-
-  {% if item.prompt or item.answer %}
-  <section class="panel" id="model">
-    <h2>Разговор с моделью</h2>
-    {% if item.answer %}
-    <details open>
-      <summary>Что ответила модель <em>как есть, до проверки</em></summary>
-      <pre>{{ item.answer }}</pre>
-    </details>
+    {# 3. На чём вывод основан #}
+    {% if d and d.evidence %}
+    <section class="block" id="proof">
+      <h2>На чём основан вывод</h2>
+      <p class="hint">Каждое утверждение модель подкрепляет цитатой, а dozorny ищет эту цитату в собранных данных.</p>
+      <ul class="proof">
+        {% for c in d.evidence %}
+        <li class="{{ 'yes' if c.verified else 'no' }}">
+          <span class="stamp">{{ 'Подтверждено' if c.verified else 'Не найдено' }}</span>
+          <div>
+            <p class="claim">{{ c.claim }}</p>
+            {% if c.quote %}<blockquote>{{ c.quote }}</blockquote>{% endif %}
+            <p class="why">
+              {% if c.verified %}цитата найдена в собранных данных{% if c.note %}, {{ c.note }}{% endif %}
+              {% else %}{{ c.note or 'цитаты нет в собранных данных' }}{% endif %}
+            </p>
+          </div>
+        </li>
+        {% endfor %}
+      </ul>
+    </section>
     {% endif %}
-    {% if item.prompt %}
-    <details>
-      <summary>Что получила модель <em>запрос целиком, после маскирования</em></summary>
-      <pre>{{ item.prompt }}</pre>
-    </details>
+
+    {# 4. Обстоятельства: что менялось, было ли раньше, что с соседями #}
+    <aside class="rail">
+      {% if done and (changed or has_map) %}
+      <section class="side" id="changed">
+        <h2>Что менялось перед алертом</h2>
+        {% if changed %}
+        <ul class="changed">
+          {% for ch in changed %}
+          <li><span class="clock">{{ ch.clock }} UTC</span> <span>{% if ch.name %}<b>{{ ch.name }}</b> {% endif %}{{ ch.text }}</span></li>
+          {% endfor %}
+        </ul>
+        {% else %}
+        <p class="hint">У этого сервиса и тех, к кому он обращается, dozorny изменений не заметил.</p>
+        {% endif %}
+      </section>
+      {% endif %}
+
+      {% if done %}
+      <section class="side" id="past">
+        <h2>Раньше по этому алерту</h2>
+        {% if past_total %}
+        <p class="hint">За {{ past_days }} дней он срабатывал {{ past_total }} {{ past_word }}.</p>
+        <ul class="history">
+          {% for p in past %}
+          <li>
+            <span class="row"><a href="/investigations/{{ p.id }}">№{{ p.id }}</a> <time datetime="{{ p.created_at }}" data-when>{{ p.created_at | stamp }} UTC</time>
+              <span class="verdict-{{ p.verdict or 'none' }}">{{ p.verdict | verdict }}</span></span>
+            <span class="was">{{ p.cause or 'вывода не было' }}</span>
+          </li>
+          {% endfor %}
+        </ul>
+        {% if past_total > past | length %}<p class="hint">Показаны последние {{ past | length }}.</p>{% endif %}
+        {% else %}
+        <p class="hint">За {{ past_days }} дней такой алерт пришёл впервые.</p>
+        {% endif %}
+      </section>
+      {% endif %}
+
+      {% if place %}
+      <section class="side" id="where">
+        <h2>Сервис и его соседи сейчас</h2>
+        <ul class="peers">
+          {{ scheme.peer(place.node.name, place.node.href, place.node) }}
+          {% for n in place.needs %}{{ scheme.peer(n.name, n.href, n) }}{% endfor %}
+        </ul>
+        <p class="hint">{% if place.needs %}{{ place.node.name }} обращается к {{ place.needs | map(attribute="name") | join(", ") }}. {% endif %}<a href="/map">Открыть карту</a></p>
+      </section>
+      {% endif %}
+
+      <section class="side" id="alert">
+        <h2>Алерт как он пришёл</h2>
+        {% for key, value in item.alert.annotations.items() if value and value != item.title %}
+        <p class="hint"><span class="dim">{{ key }}:</span> {{ value }}</p>
+        {% endfor %}
+        <p class="labels" title="Нажми на метку, чтобы скопировать её">
+          {% if item.title != item.alert_name %}<button type="button" data-copy="{{ item.alert_name }}">{{ item.alert_name }}</button>{% endif %}
+          {% for key, value in item.alert.labels.items() if key != "alertname" %}<button type="button" data-copy="{{ key }}={{ value }}">{{ key }}: {{ value }}</button>{% endfor %}
+        </p>
+        {% if item.window_start %}<p class="hint">Данные собраны за {{ item.window_start | clock }}–{{ item.window_end | clock }} UTC.</p>{% endif %}
+      </section>
+    </aside>
+
+    {# 5. Оценка: по ней видно, где dozorny ошибается #}
+    {% if d and done %}
+    <section class="block ratebox" aria-label="Оценка расследования">
+      <form class="rate" method="post" action="/investigations/{{ item.id }}/feedback" aria-label="Причина названа верно?">
+        <span class="ask">Причина названа верно?</span>
+        <button type="submit" name="verdict" value="correct">Верно</button>
+        <button type="submit" name="verdict" value="partial">Частично</button>
+        <button type="submit" name="verdict" value="wrong">Неверно</button>
+        <input type="text" name="comment" maxlength="2000" placeholder="Что было на самом деле" aria-label="Комментарий к оценке">
+      </form>
+      {% if item.feedback %}
+      <ul class="rated">
+        {% for f in item.feedback %}
+        <li><span class="verdict-{{ f.verdict }}">Оценка: {{ f.verdict | verdict }}</span>{% if f.comment %}: {{ f.comment }}{% endif %} <span class="dim">{{ f.created_at | stamp }}</span></li>
+        {% endfor %}
+      </ul>
+      {% else %}
+      <p class="hint">Оценка остаётся в истории алерта: в следующий раз дежурный увидит, чем кончилось.</p>
+      {% endif %}
+    </section>
     {% endif %}
-  </section>
-  {% endif %}
 
-  {% if item.report %}
-  <section class="panel" id="report">
-    <h2>Отчёт текстом, как он ушёл дежурному</h2>
-    <pre>{{ item.report }}</pre>
-  </section>
-  {% endif %}
-
-  {% if past_total %}
-  <section class="panel" id="past">
-    <h2>Раньше по этому алерту</h2>
-    <p class="hint">За {{ past_days }} дней он срабатывал {{ past_total }} {{ past_word }}.</p>
-    <ul class="history">
-      {% for p in past %}
-      <li>
-        <a href="/investigations/{{ p.id }}">№{{ p.id }}</a> <span class="dim">{{ p.created_at | stamp }}</span>:
-        {{ p.cause or 'вывода не было' }},
-        <span class="verdict-{{ p.verdict or 'none' }}">{{ p.verdict | verdict }}</span>
-      </li>
+    {# 6. Сами данные: по ним можно перепроверить модель #}
+    {% if item.evidence %}
+    <section class="block" id="data">
+      <h2>Собранные данные</h2>
+      <p class="hint">Это всё, что видела модель. Цитаты сверяются с этим текстом.</p>
+      {% for ev in item.evidence %}
+      <details id="data-{{ loop.index }}"{% if not d %} open{% endif %}>
+        <summary>
+          {{ ev.title }}
+          {% if not ev.ok %}<span class="down">источник не ответил</span>
+          {% elif ev.stats %}<em>{% for key, value in ev.stats.items() %}{{ key | stat }} {{ value }}{% if not loop.last %}, {% endif %}{% endfor %}</em>{% endif %}
+        </summary>
+        <pre>{{ ev.text }}</pre>
+      </details>
       {% endfor %}
-    </ul>
-  </section>
-  {% endif %}
+    </section>
+    {% endif %}
+
+    {# 7. Отладка самого dozorny. Дежурному во время аварии это не нужно, поэтому свёрнуто. #}
+    {% if trail or item.prompt or item.answer or item.report %}
+    <section class="block debug" id="debug">
+      <details id="inside">
+        <summary>Как dozorny это разбирал
+          <em>шаги расследования, запрос к модели, её ответ и отчёт текстом</em>
+          {% if trail_bad %}<span class="down">есть сбои: {{ trail_bad }}</span>{% endif %}
+        </summary>
+        <p class="hint">Раздел для тех, кто настраивает сам dozorny. Чтобы разобраться с аварией, он не нужен.</p>
+
+        {% if trail %}
+        <h3 id="trail">Как шло расследование</h3>
+        {% if trail.bar %}
+        <div class="timebar">
+          <svg viewBox="0 0 100 4" preserveAspectRatio="none" role="img" aria-label="На что ушло время: {% for b in trail.bar %}{{ b.name }} {{ b.took }}{% if not loop.last %}, {% endif %}{% endfor %}">
+            {% for b in trail.bar %}<rect class="t-{{ b.key }}" x="{{ b.x }}" y="0" width="{{ b.width }}" height="4"></rect>{% endfor %}
+          </svg>
+          <p>{% for b in trail.bar %}<span class="k-{{ b.key }}">{{ b.name }} {{ b.took }}</span>{% endfor %}</p>
+        </div>
+        {% endif %}
+        <ol class="trail">
+          {% for step in trail.steps %}
+          <li class="{{ step.mark }}">
+            <span class="name">{{ step.name }}</span>
+            <span class="text">{{ step.text }}
+              {% if step.sources %}
+              <span class="sources">
+                {% for ev in step.sources %}
+                <span class="{{ 'ok' if ev.ok else 'bad' }}">{{ ev.source }}: {% if not ev.ok %}не ответил{% elif ev.stats %}{% for key, value in ev.stats.items() %}{{ key | stat }} {{ value }}{% if not loop.last %}, {% endif %}{% endfor %}{% else %}ответил{% endif %}</span>
+                {% endfor %}
+              </span>
+              {% endif %}
+            </span>
+            <span class="took">{{ step.took or '' }}</span>
+          </li>
+          {% endfor %}
+        </ol>
+        {% endif %}
+
+        {% if item.prompt %}
+        <details id="prompt">
+          <summary>Что получила модель <em>запрос целиком, после маскирования</em></summary>
+          <pre>{{ item.prompt }}</pre>
+        </details>
+        {% endif %}
+        {% if item.answer %}
+        <details id="answer">
+          <summary>Что ответила модель <em>как есть, до проверки</em></summary>
+          <pre>{{ item.answer }}</pre>
+        </details>
+        {% endif %}
+        {% if item.report %}
+        <details id="report">
+          <summary>Отчёт текстом <em>в таком виде он ушёл дежурному в уведомлении</em></summary>
+          <pre>{{ item.report }}</pre>
+        </details>
+        {% endif %}
+      </details>
+    </section>
+    {% endif %}
+  </div>
   </div>
 </main>
 {% endblock %}

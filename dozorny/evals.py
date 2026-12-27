@@ -49,6 +49,9 @@ class Scenario:
     alert_name: str
     expect: Expect
     case: Case | None  # None, пока сценарий не записан
+    # Сценарий записан в режиме без конфига, где плейбуков нет. Мерить его надо так же: плейбук стенда
+    # рассказывает модели про базу данных и уводит её от того, что написано в данных.
+    bare: bool = False
 
 
 @dataclass(frozen=True)
@@ -141,6 +144,7 @@ def load_scenarios(root: Path) -> list[Scenario]:
                 alert_name=str(meta["alert"]),
                 expect=_expect(meta.get("expect") or {}),
                 case=case_from_json(case_file.read_text(encoding="utf-8")) if case_file.is_file() else None,
+                bare=meta.get("playbooks") is False,
             )
         )
     return scenarios
@@ -161,7 +165,8 @@ async def run(
         if sc.case is None:
             progress(f"{sc.name}: не записан, пропускаю")
             continue
-        playbook = pick_playbook(list(playbooks), sc.case.alert)
+        used: Sequence[Playbook] = () if sc.bare else playbooks
+        playbook = pick_playbook(list(used), sc.case.alert)
         if playbook is not None:
             playbook = playbook.for_alert(sc.case.alert)
         grades = []
@@ -173,7 +178,7 @@ async def run(
                 start=sc.case.start,
                 end=sc.case.end,
                 reasoner=reasoner,
-                playbooks=playbooks,
+                playbooks=used,
             )
             g = grade(outcome, playbook, sc.expect, time.monotonic() - t0)
             grades.append(g)

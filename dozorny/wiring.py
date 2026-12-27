@@ -13,6 +13,7 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from .adapters.collect import REGISTRY
+from .adapters.collect.docker import DockerAlerts
 from .adapters.intake.alertmanager import AlertmanagerIntake
 from .adapters.intake.prometheus_poll import PrometheusAlerts
 from .adapters.intake.zabbix import ZabbixIntake
@@ -21,7 +22,7 @@ from .adapters.notify.file import FileNotifier
 from .adapters.notify.telegram import TelegramNotifier
 from .adapters.store.sqlite import SQLiteStore
 from .config import Config, ConfigError, explain
-from .core import models
+from .core import changes, models
 from .core.discovery import discover
 from .core.sysmap import SystemMap
 from .core.worker import Worker
@@ -51,6 +52,15 @@ class Deps:
         now = datetime.now(UTC)
         system_map = await discover(self.discoverers, self.namespaces, now, auto=self.auto_map)
         store = self.worker.store
+        previous = store.latest_map()
+        if system_map.notes and previous is not None:
+            # Какой-то источник не ответил, снимок неполный. Сохранять его нельзя: в журнал изменений
+            # попало бы, что половина системы пропала, а через минуту появилась снова.
+            log.warning("осмотр неполный, карта не обновлена: %s", "; ".join(system_map.notes))
+            return system_map
+        found = changes.record(store, previous, system_map)
+        if found:
+            log.info("в системе замечено изменений: %s", found)
         known = {(row["source"], row["target"]) for row in store.links()}
         for source, target, port, example in system_map.found_links:
             if (source, target) not in known and source != target:
@@ -152,6 +162,16 @@ def _discoverers(collectors: list[Collector]) -> list[Discoverer]:
     return able  # type: ignore[return-value]
 
 
+def build_feeds(cfg: Config) -> list[tuple[AlertFeed, float]]:
+    feeds: list[tuple[AlertFeed, float]] = []
+    for p in cfg.intake.poll:
+        if p.type == "docker":
+            feeds.append((DockerAlerts(p.url, p.project, p.timeout_s), p.interval_s))
+        else:
+            feeds.append((PrometheusAlerts(p.url, p.timeout_s), p.interval_s))
+    return feeds
+
+
 def reconfigure(deps: Deps, cfg: Config) -> None:
     """Меняет источники, модель и опрос алертов у работающего сервиса: адреса ввели на экране подключения.
 
@@ -160,9 +180,7 @@ def reconfigure(deps: Deps, cfg: Config) -> None:
     """
     collectors = build_collectors(cfg)
     reasoner = build_reasoner(cfg)
-    feeds: list[tuple[AlertFeed, float]] = [
-        (PrometheusAlerts(p.url, p.timeout_s), p.interval_s) for p in cfg.intake.poll
-    ]
+    feeds = build_feeds(cfg)
     deps.worker.collectors = collectors
     deps.worker.reasoner = reasoner
     deps.discoverers = _discoverers(collectors)
@@ -201,7 +219,7 @@ def build(cfg: Config, *, open_store: bool = True) -> Deps:
         discoverers=_discoverers(collectors),
         namespaces=list(cfg.discovery.namespaces),
         auto_map=cfg.discovery.auto,
-        feeds=[(PrometheusAlerts(p.url, p.timeout_s), p.interval_s) for p in cfg.intake.poll],
+        feeds=build_feeds(cfg),
         origin=cfg.origin,
         llm_base_url=cfg.llm.base_url,
     )

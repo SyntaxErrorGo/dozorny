@@ -1,0 +1,88 @@
+{% extends "base.html" %}
+{% import "_scheme.html" as scheme %}
+{% block title %}{{ c.name }}, dozorny{% endblock %}
+{% block body %}
+<main class="service">
+  {{ scheme.sprite() }}
+  <p class="crumbs"><a class="back" href="/map">← Карта системы</a><span>{{ group }}</span></p>
+  <header class="who kind-{{ node.kind }}">
+    {{ scheme.tile(node.kind, 48) }}
+    <div>
+      <h1>{{ c.name }}</h1>
+      <p class="badges">
+        <span class="badge kind-{{ node.kind }}">{{ node.kind_name | cap }}</span>
+        <span class="badge st-{{ node.state }}">{{ node.state_text | cap }}</span>
+        {% if not c.metrics_jobs %}<span class="badge b-none">Мониторинг не опрашивает</span>{% endif %}
+      </p>
+    </div>
+  </header>
+  {% if node.hit_by %}
+  <p class="struck">Сам он цел, но обращается к {{ node.hit_by | join(", ") }}, а там сейчас авария. Скорее всего, его запросы туда падают.</p>
+  {% endif %}
+
+  <dl class="meters">
+    {% if c.replicas is not none %}<div><dt>Экземпляров</dt><dd>{{ c.replicas }}{% if c.down %}, не работает {{ c.down }}{% endif %}</dd></div>{% endif %}
+    {% if c.started_at %}<div><dt>Запущен</dt><dd><time datetime="{{ c.started_at }}" data-when>{{ c.started_at | stamp }} UTC</time></dd></div>{% endif %}
+    {% if c.memory_limits %}<div><dt>Лимит памяти</dt><dd>{% for k, v in c.memory_limits.items() %}{{ v }}{% if not loop.last %}, {% endif %}{% endfor %}</dd></div>{% endif %}
+    <div><dt>Алертов за сутки</dt><dd>{{ node.recent or "не было" }}</dd></div>
+    {% if c.metrics_jobs %}<div><dt>Метрики в Prometheus</dt><dd class="mono">{{ c.metrics_jobs | join(", ") }}</dd></div>{% endif %}
+    {% if c.images %}<div class="long"><dt>Образ</dt><dd class="mono">{{ c.images | join(", ") }}</dd></div>{% endif %}
+  </dl>
+
+  <section class="around" aria-label="Соседи сервиса">
+    <div>
+      <h2>Кто обращается к нему</h2>
+      {% if needed_by %}
+      <ul class="peers">{% for n in needed_by %}{{ scheme.peer(n.name, n.href, n.node) }}{% endfor %}</ul>
+      <p class="hint">Если он сломается, пострадают они.</p>
+      {% else %}<p class="hint">Никто из известных сервисов от него не зависит.</p>{% endif %}
+    </div>
+    <div class="self">
+      {{ scheme.tile(node.kind, 30) }}
+      <b>{{ c.name }}</b>
+    </div>
+    <div>
+      <h2>К кому обращается</h2>
+      {% if needs %}
+      <ul class="peers">{% for n in needs %}{{ scheme.peer(n.name, n.href, n.node, n.seen) }}{% endfor %}</ul>
+      <p class="hint">Если сломается кто-то из них, пострадает он.</p>
+      {% else %}<p class="hint">Связей не видно: в настройках их нет, и к соседям он пока ни разу не обращался с ошибкой.</p>{% endif %}
+    </div>
+  </section>
+
+  <div class="twin">
+    <section class="block">
+      <h2>Расследования по нему</h2>
+      {% if incidents %}
+      <div class="feed">
+        {% for i in incidents %}
+        <a class="card sev-{{ i.severity.rank }}" href="/investigations/{{ i.id }}">
+          <span class="head"><span class="badges"><span class="badge b-{{ i.glyph_class }}">{{ i.glyph }}</span></span>
+            <time datetime="{{ i.created_at }}" data-when>{{ i.created_at | stamp }} UTC</time></span>
+          <span class="cause">{{ i.cause or i.title }}</span>
+        </a>
+        {% endfor %}
+      </div>
+      {% else %}<p class="hint">Алертов по этому сервису ещё не было.</p>{% endif %}
+    </section>
+
+    <section class="block">
+      <h2>Что менялось за неделю</h2>
+      {% if changes %}
+      <ul class="changes">{% for ch in changes %}<li><time datetime="{{ ch.at }}" data-when>{{ ch.at | stamp }} UTC</time> <span>{{ ch.text }}</span></li>{% endfor %}</ul>
+      {% else %}<p class="hint">Изменений не замечено.</p>{% endif %}
+    </section>
+  </div>
+
+  {% if exporter is not none and not c.metrics_jobs %}
+  <section class="block">
+    <h2>Как начать его опрашивать</h2>
+    <p class="hint">Prometheus об этом сервисе не знает, поэтому алертов по нему не будет. {% if exporter %}Судя по образу, ему подойдёт <span class="mono">{{ exporter }}</span>: поставь его рядом и добавь в <span class="mono">prometheus.yml</span>:{% else %}Если сервис отдаёт метрики сам, добавь в <span class="mono">prometheus.yml</span>:{% endif %}</p>
+    <pre>scrape_configs:
+  - job_name: {{ c.name }}
+    static_configs:
+      - targets: ["{{ c.name }}{% if exporter %}-exporter{% endif %}:9100"]   # порт поправь под свой</pre>
+  </section>
+  {% endif %}
+</main>
+{% endblock %}

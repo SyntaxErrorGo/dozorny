@@ -248,6 +248,7 @@ class SQLiteStore:
         return requeued, dropped
 
     def purge(self, before: datetime) -> int:
+        self._db.execute("DELETE FROM changes WHERE at < ?", (_iso(before),))
         return self._db.execute(
             "DELETE FROM investigations WHERE status IN ('done', 'failed') AND created_at < ?", (_iso(before),)
         ).rowcount
@@ -358,6 +359,18 @@ class SQLiteStore:
     def links(self) -> list[dict[str, Any]]:
         rows = self._db.execute("SELECT source, target, port, example, seen, first_seen, last_seen FROM links")
         return [dict(r) for r in rows]
+
+    def note_change(self, at: datetime, namespace: str, name: str, text: str) -> None:
+        self._db.execute(
+            "INSERT INTO changes (at, namespace, name, text) VALUES (?, ?, ?, ?)", (_iso(at), namespace, name, text)
+        )
+
+    def changes(self, since: datetime, until: datetime | None = None, limit: int = 200) -> list[dict[str, Any]]:
+        rows = self._db.execute(
+            "SELECT at, namespace, name, text FROM changes WHERE at >= ? AND at <= ? ORDER BY at DESC, id DESC LIMIT ?",
+            (_iso(since), _iso(until) if until else "9999", limit),
+        )
+        return [dict(r) for r in rows][::-1]
 
     def latest_map(self) -> dict[str, Any] | None:
         row = self._db.execute("SELECT map_json FROM system_maps ORDER BY id DESC LIMIT 1").fetchone()

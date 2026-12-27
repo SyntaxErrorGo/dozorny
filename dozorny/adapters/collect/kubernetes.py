@@ -12,7 +12,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
 from ...core.models import Alert, Evidence
-from ...core.sysmap import Component, SystemMap
+from ...core.sysmap import HOSTS, K8S_NODE_KIND, Component, SystemMap
 from ...reduce import events as ev
 
 SA = "/var/run/secrets/kubernetes.io/serviceaccount"
@@ -71,7 +71,19 @@ class KubernetesCollector:
 
     async def collect(self, alert: Alert, start: datetime, end: datetime) -> list[Evidence]:
         if alert.missing_labels(self.cfg.namespace):
-            return []
+            # алерт про сам узел кластера: namespace у него нет, а состояние узла сказать можем
+            node = alert.labels.get("node", "")
+            if not node:
+                return []
+            async with self._client() as client:
+                lines = await self._node_lines(client, {node})
+            if not lines:
+                return []
+            return [
+                Evidence(
+                    self.name, self.cfg.title, "Узлы с проблемами:\n" + "\n".join(lines), {"problem_nodes": len(lines)}
+                )
+            ]
         ns = alert.render(self.cfg.namespace)
         async with self._client() as client:
             raw_events, pods, deployments, statefulsets = await asyncio.gather(
@@ -98,7 +110,55 @@ class KubernetesCollector:
             ]
         )
         stats = {"events": len(events), "problem_pods": len(pod_lines)}
+        # Узлы смотрим только те, на которых стоят проблемные поды, и тот, что назван в алерте.
+        # Если с ними всё в порядке, в данные не добавляется ни строки.
+        suspects = {str((p.get("spec") or {}).get("nodeName", "")) for p in pods if self._pod_lines(p, start)}
+        suspects.add(alert.labels.get("node", ""))
+        suspects.discard("")
+        if suspects:
+            async with self._client() as client:
+                node_lines = await self._node_lines(client, suspects)
+            if node_lines:
+                text += "\n\nУзлы с проблемами:\n" + "\n".join(node_lines)
+                stats["problem_nodes"] = len(node_lines)
         return [Evidence(self.name, self.cfg.title, text, stats)]
+
+    @staticmethod
+    def _node_troubles(node: dict[str, Any]) -> list[str]:
+        """Что не так с узлом кластера, словами. Пусто, если он здоров."""
+        names = {
+            "MemoryPressure": "не хватает памяти (MemoryPressure)",
+            "DiskPressure": "не хватает места на диске (DiskPressure)",
+            "PIDPressure": "кончаются номера процессов (PIDPressure)",
+            "NetworkUnavailable": "сеть узла не настроена (NetworkUnavailable)",
+        }
+        found = []
+        for cond in (node.get("status") or {}).get("conditions") or []:
+            kind, status = str(cond.get("type")), str(cond.get("status"))
+            if kind == "Ready" and status != "True":
+                since = _time(cond.get("lastTransitionTime"))
+                found.append("не готов (NotReady)" + (f" с {since:%H:%M:%S}" if since else ""))
+            elif kind in names and status == "True":
+                found.append(names[kind])
+        if (node.get("spec") or {}).get("unschedulable"):
+            found.append("выведен из работы, новые поды на него не ставятся")
+        return found
+
+    async def _nodes(self, client: httpx.AsyncClient) -> list[dict[str, Any]]:
+        """Узлы кластера. Пусто, если учётке не дано право их читать: это отдельное право на весь кластер."""
+        try:
+            return await self._items(client, "/api/v1/nodes")
+        except Exception:  # узлы это дополнение: что бы ни случилось, остальной осмотр из-за них не срывается
+            return []
+
+    async def _node_lines(self, client: httpx.AsyncClient, names: set[str]) -> list[str]:
+        lines = []
+        for node in await self._nodes(client):
+            name = str(node["metadata"]["name"])
+            troubles = self._node_troubles(node) if name in names else []
+            if troubles:
+                lines.append(f"Узел {name}: " + ", ".join(troubles))
+        return lines
 
     @staticmethod
     def _event(raw: dict[str, Any]) -> ev.Event | None:
@@ -183,6 +243,20 @@ class KubernetesCollector:
                 for component, item in found:
                     component.depends_on = self._references(item, [n for n in names if n != component.name])
                     system_map.components.append(component)
+            for node in await self._nodes(client):
+                capacity = (node.get("status") or {}).get("capacity") or {}
+                facts = []
+                if capacity.get("cpu"):
+                    facts.append(f"ядер {capacity['cpu']}")
+                memory = str(capacity.get("memory", ""))
+                if memory.endswith("Ki") and memory[:-2].isdigit():
+                    facts.append(f"память {int(memory[:-2]) / 2**20:.0f} ГиБ")
+                troubles = self._node_troubles(node)
+                host = Component(HOSTS, str(node["metadata"]["name"]), K8S_NODE_KIND, facts=facts + troubles)
+                host.down = int(any(t.startswith("не готов") for t in troubles))
+                system_map.components.append(host)
+                if HOSTS not in system_map.namespaces:
+                    system_map.namespaces.append(HOSTS)
 
     async def _namespaces(self, client: httpx.AsyncClient) -> list[str]:
         """Все namespace, кроме служебных. Если списка кластер не даёт, то один: тот, где запущен сам dozorny."""

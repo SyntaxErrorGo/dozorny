@@ -46,8 +46,10 @@ class Notify(_Strict):
 class Poll(_Strict):
     """Откуда dozorny сам забирает горящие алерты, чтобы не настраивать вебхук в Alertmanager."""
 
-    type: Literal["prometheus"]
+    # prometheus: алерты, которые уже горят в Prometheus. docker: dozorny сам замечает упавшие контейнеры.
+    type: Literal["prometheus", "docker"]
     url: str
+    project: str | None = None  # для docker: следить только за контейнерами этого проекта
     interval_s: float = Field(default=30, ge=5, le=600)
     timeout_s: float = Field(default=10, gt=0)
 
@@ -177,7 +179,10 @@ def from_addresses(given: dict[str, str]) -> dict[str, Any]:
             }
         )
     if docker:
-        sources.append({"type": "docker", "url": docker})
+        # В начало: маленькая модель сильнее всего смотрит на первые строки данных, а «контейнер остановлен»
+        # обычно и есть ответ. Когда с контейнерами всё в порядке, этот источник не добавляет ни строки.
+        sources.insert(0, {"type": "docker", "url": docker})
+        intake.setdefault("poll", []).append({"type": "docker", "url": docker})
     if sources and IN_CLUSTER.is_file():
         sources.append({"type": "kubernetes"})  # адрес и учётку он берёт из пода, в котором запущен
     llm = {

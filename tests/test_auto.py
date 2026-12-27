@@ -562,16 +562,49 @@ def test_docker_shows_every_container_and_who_needs_whom_right_at_connect():
     assert {c.name for c in only.components} == {"shop", "db", "cache"}
 
 
-def test_docker_tells_the_state_of_the_service_and_of_those_it_depends_on():
+def test_docker_speaks_only_about_containers_that_are_in_trouble():
     (ev,) = asyncio.run(docker_source().collect(alert(job="shop"), START, END))
-    assert ev.stats == {"containers": 3}
-    first, *rest = ev.text.splitlines()
-    assert first.startswith("shop (контейнер stand-shop-1): работает с 11:00:05, перезапусков 2, лимит памяти 256Mi")
-    assert any("db (контейнер stand-db-1): НЕ РАБОТАЕТ (exited), остановлен в 12:03:40 с кодом 137" in r for r in rest)
-    assert any("убит за превышение памяти" in r for r in rest) and "topsecret" not in ev.text
-    assert "someone-else" not in ev.text  # чужие контейнеры в разбор не попадают
+    # shop работает давно, cache тоже: про них ни слова. Сломана только база, от которой shop зависит
+    assert ev.text == "db, от которого зависит shop: контейнер убит за превышение памяти в 12:03:40 (OOMKilled)"
+    assert ev.stats == {"containers": 1} and "topsecret" not in ev.text
+    assert asyncio.run(docker_source().collect(alert(job="cache"), START, END)) == []  # всё работает: молчим
     assert asyncio.run(docker_source().collect(alert(job="billing"), START, END)) == []  # алерт не про эту машину
     assert asyncio.run(docker_source().collect(alert(), START, END)) == []
+
+    # сам сервис перезапустился внутри окна: это тоже повод сказать
+    early = START - timedelta(hours=2)
+    (ev,) = asyncio.run(docker_source().collect(alert(job="shop"), early, END))
+    assert ev.text.splitlines()[0] == "shop: контейнер перезапущен в 11:00:05, всего перезапусков 2"
+
+
+def test_stopped_container_says_whether_it_crashed_or_was_stopped():
+    from dozorny.adapters.collect.docker import _Box
+
+    def stopped(code):
+        state = {"Status": "exited", "ExitCode": code, "FinishedAt": "2026-01-01T12:03:40Z"}
+        return _Box({"Names": ["/x"], "State": "exited"}, {"State": state}).trouble(START)
+
+    assert stopped(0) == "контейнер остановлен в 12:03:40, код выхода 0: завершился сам или остановлен командой"
+    assert stopped(1).endswith("код выхода 1: упал с ошибкой") and stopped(137).endswith("убит сигналом KILL")
+
+
+def test_flat_metrics_are_not_shown_to_the_model():
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v1/rules":
+            return httpx.Response(200, json={"data": {"groups": []}})
+        query = request.url.params["query"]
+        flat = [[START.timestamp() + i * 15, "1"] for i in range(10)]
+        jump = [[START.timestamp() + i * 15, "100" if i < 5 else "900"] for i in range(10)]
+        values = jump if "process_resident_memory" in query else flat
+        return httpx.Response(200, json={"data": {"result": [{"metric": {"job": "shop"}, "values": values}]}})
+
+    collector = PrometheusCollector(
+        PrometheusConfig(type="prometheus", url="http://prom:9090"), transport=httpx.MockTransport(handler)
+    )
+    (ev,) = asyncio.run(collector.collect(alert("Custom", job="shop"), START, END))
+    # сервис всё окно отвечал, процессор ровный: про них молчим. Память выросла в девять раз: показываем
+    assert ev.text.startswith("Память процесса, байты") and ev.stats == {"series": 1}
+    assert "Сервис отвечает" not in ev.text and "Процессор" not in ev.text
 
 
 def test_prometheus_marks_services_found_by_docker_instead_of_duplicating_them():
@@ -647,7 +680,7 @@ def test_inside_a_cluster_kubernetes_is_connected_without_being_asked(tmp_path, 
         s["type"]
         for s in config.from_addresses({"prometheus": "http://prom:9090", "docker": "http://p:2375"})["sources"]
     ]
-    assert types == ["prometheus", "docker", "kubernetes"]
+    assert types == ["docker", "prometheus", "kubernetes"]  # Docker первым: его строка должна открывать данные
     monkeypatch.setattr(config, "IN_CLUSTER", tmp_path / "missing")
     assert [s["type"] for s in config.from_addresses({"prometheus": "http://prom:9090"})["sources"]] == ["prometheus"]
 
@@ -671,3 +704,140 @@ def test_kubernetes_finds_namespaces_by_itself_when_none_are_named():
     system_map = asyncio.run(discover([cluster], [], START, auto=True))
     assert system_map.namespaces == ["prod"] and system_map.component("prod", "orders").replicas == 2
     assert not [p for p in asked if "kube-system" in p]  # служебные namespace не осматриваются
+
+
+# --- что менялось в системе ---
+
+
+def test_changes_between_two_looks_at_the_system_are_remembered():
+    from dozorny.core import changes
+    from dozorny.core.sysmap import AlertRule, Component, SystemMap
+
+    def snapshot(at, image, started, down=0, extra=()):
+        shop = Component("stand", "shop", "контейнер Docker", replicas=1, images=[image], started_at=started, down=down)
+        db = Component(
+            "stand",
+            "db",
+            "контейнер Docker",
+            replicas=1,
+            images=["postgres:16"],
+            started_at="2026-01-01T08:00:00+00:00",
+        )
+        return SystemMap(at, ["stand"], [shop, db, *extra], [AlertRule("ShopDown", "stand")])
+
+    first = snapshot(START, "shop:1", "2026-01-01T09:00:00+00:00")
+    cache = Component("stand", "cache", "контейнер Docker", replicas=1)
+    second = snapshot(END, "shop:2", "2026-01-01T12:03:10+00:00", extra=[cache])
+    found = {(c.name, c.text): c.at for c in changes.diff(first, second)}
+    # новая версия: время берётся из запуска контейнера, а не из момента осмотра
+    assert found[("shop", "сменился образ: shop:1 → shop:2")] == datetime(2026, 1, 1, 12, 3, 10, tzinfo=UTC)
+    assert ("cache", "появился (контейнер Docker)") in found and len(found) == 2
+
+    third = snapshot(END + timedelta(minutes=2), "shop:2", "2026-01-01T12:06:00+00:00", down=1)
+    texts = [c.text for c in changes.diff(second, third) if c.name == "shop"]
+    assert texts == ["перезапущен", "перестал работать: не работает 1 из 1"] or set(texts) == {
+        "перезапущен",
+        "перестал работать: не работает 1 из 1",
+    }
+    assert "пропал: источники его больше не видят" in [c.text for c in changes.diff(second, third)]  # cache исчез
+    assert changes.diff(third, third) == []
+
+    store = SQLiteStore(":memory:")
+    assert changes.record(store, None, first) == 0  # первый осмотр: вся система не «появилась»
+    assert changes.record(store, first.to_json(), second) == 2
+    assert [r["name"] for r in store.changes(START - timedelta(days=1))] == ["shop", "cache"]
+
+
+def test_change_before_the_alert_opens_the_data_for_the_model_and_nothing_else_does():
+    from dozorny.core.sysmap import Component, SystemMap
+
+    store = SQLiteStore(":memory:")
+    worker = make_worker(store)
+    shop = Component("", "shop", "job в Prometheus", replicas=1, metrics_jobs=["shop"], depends_on=["db"])
+    system_map = SystemMap(
+        START, [""], [shop, Component("", "db", "контейнер Docker"), Component("", "mail", "контейнер Docker")]
+    )
+    store.save_map(system_map.to_json(), START)
+    now = datetime.now(UTC)
+    store.note_change(now - timedelta(minutes=4), "", "db", "сменился образ: postgres:15 → postgres:16")
+    store.note_change(now - timedelta(minutes=3), "", "mail", "перезапущен")  # не сосед: модели не показываем
+    store.note_change(now - timedelta(hours=5), "", "shop", "перезапущен")  # слишком давно
+
+    worker.submit(make_alert_now())
+    asyncio.run(worker.run_once())
+    first = store.get(1)["evidence"][0]
+    assert first["title"].startswith("Что менялось в системе") and first["stats"] == {"changes": 1}
+    assert "db: сменился образ: postgres:15 → postgres:16" in first["text"] and "mail" not in first["text"]
+    assert "сменился образ" in worker.reasoner.prompts[-1].text  # это дошло до модели
+
+    # ничего не менялось: этого куска в данных нет вовсе
+    quiet = SQLiteStore(":memory:")
+    calm = make_worker(quiet)
+    quiet.save_map(system_map.to_json(), START)
+    calm.submit(make_alert_now())
+    asyncio.run(calm.run_once())
+    assert all("менялось" not in ev["title"] for ev in quiet.get(1)["evidence"])
+
+
+def make_alert_now():
+    return Alert(
+        "ShopHighErrorRate", "firing", {"alertname": "ShopHighErrorRate", "job": "shop"}, {}, datetime.now(UTC), "fp"
+    )
+
+
+def test_incomplete_look_does_not_overwrite_the_map_or_invent_changes():
+    class Fine:
+        name = "docker"
+
+        async def discover(self, system_map):
+            from dozorny.core.sysmap import Component
+
+            system_map.components.append(Component("", "shop", "контейнер Docker", replicas=1))
+            system_map.namespaces.append("")
+
+    class Broken:
+        name = "docker"
+
+        async def discover(self, system_map):
+            raise ConnectionError("proxy is down")
+
+    store = SQLiteStore(":memory:")
+    deps = wiring.Deps(intakes={}, worker=make_worker(store), token="", discoverers=[Fine()], auto_map=True)
+    asyncio.run(deps.refresh_map())
+    deps.discoverers = [Broken()]
+    asyncio.run(deps.refresh_map())  # источник не ответил: карта остаётся прежней
+    assert [c["name"] for c in store.latest_map()["components"]] == ["shop"]
+    assert store.changes(START - timedelta(days=1)) == []  # и «shop пропал» в журнал не попало
+
+
+# --- карта как схема ---
+
+
+def test_scheme_puts_callers_on_the_left_and_shows_what_is_broken():
+    from dozorny.api import graph
+    from dozorny.core.sysmap import Component, SystemMap
+
+    parts = [
+        Component("stand", "loadgen", "контейнер Docker", replicas=1, depends_on=["shop"]),
+        Component("stand", "shop", "контейнер Docker", replicas=1, depends_on=["db"], metrics_jobs=["shop"]),
+        Component("stand", "db", "контейнер Docker", replicas=1, down=1),
+        Component("stand", "mail", "контейнер Docker", replicas=1),
+    ]
+    now = datetime.now(UTC)
+    items = [{"labels": {"job": "shop"}, "created_at": (now - timedelta(minutes=3)).isoformat()}]
+    (group,) = graph.view(SystemMap(now, ["stand"], parts), items, now)
+    node = {n["name"]: n for n in group["nodes"]}
+    assert node["loadgen"]["x"] < node["shop"]["x"] < node["db"]["x"]  # цепочка идёт слева направо
+    assert node["mail"]["loose"] and not node["db"]["loose"]  # сервис без связей стоит отдельно, не на схеме
+    assert (node["db"]["state"], node["shop"]["state"], node["mail"]["state"]) == ("down", "alert", "ok")
+    assert node["shop"]["recent"] == 1 and node["db"]["monitored"] is False and group["trouble"] == 2
+    broken = [e for e in group["edges"] if e["broken"]]
+    assert [(e["source"], e["target"]) for e in broken] == [("shop", "db")]  # авария придёт к shop по этой стрелке
+    assert graph.layout(["a", "b"], [("a", "b"), ("b", "a")])["edges"]  # кольцо зависимостей раскладку не ломает
+    # стрелка через слой идёт своей дорожкой, а не за спиной у сервиса, который стоит между
+    far = graph.layout(["a", "b", "c"], [("a", "b"), ("b", "c"), ("a", "c")])
+    assert " L" in next(e["d"] for e in far["edges"] if (e["source"], e["target"]) == ("a", "c"))
+    # над схемой словами сказано, что сломано и кого это задевает
+    head = graph.headline([group])
+    assert head["mood"] == "bad" and head["text"].startswith("Не работает db.") and "Под ударом shop" in head["text"]
+    assert graph.exporter_hint(["postgres:16-alpine"]) == "postgres_exporter"

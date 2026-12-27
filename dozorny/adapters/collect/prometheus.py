@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import re
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal
@@ -11,7 +13,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
 from ...core.models import Alert, Evidence
-from ...core.sysmap import NO_NAMESPACE, AlertRule, Component, SystemMap
+from ...core.sysmap import HOST_KIND, HOSTS, NO_NAMESPACE, AlertRule, Component, SystemMap
 from ...reduce.series import summarize
 
 # Метрики, в которых уже записано, кто кого вызывает: их пишут Tempo и сервисные сетки.
@@ -44,21 +46,77 @@ class PrometheusConfig(BaseModel):
     max_series: int = Field(default=5, gt=0)
 
 
+def _moved(share: float, floor: float = 0.0) -> Callable[[list[float]], bool]:
+    """Величина заметно менялась: разброс больше доли от максимума, а сам максимум выше порога."""
+
+    def check(values: list[float]) -> bool:
+        top = max(values)
+        return top > floor and (top - min(values)) > share * abs(top)
+
+    return check
+
+
 # Метрики, которые есть почти у всех. Запрос выполняется, только если у алерта есть нужные метки,
 # а пустой ответ молча пропускается: у сервиса этой метрики может и не быть.
-CATALOGUE = [
-    Query(name="Сервис отвечает Prometheus (1 да, 0 нет)", expr='up{job="$job"}'),
-    Query(name="Память процесса, байты", expr='process_resident_memory_bytes{job="$job"}'),
-    Query(name="Процессор, занято ядер", expr='rate(process_cpu_seconds_total{job="$job"}[1m])'),
-    Query(
-        name="Перезапуски контейнеров за 10 минут",
-        expr='increase(kube_pod_container_status_restarts_total{namespace="$namespace",pod="$pod"}[10m])',
+# Третьим идёт условие, при котором ряд стоит показывать. Модель маленькая, и ровная память
+# или сервис, который всё окно отвечал, это для неё не сведения, а шум.
+CATALOGUE: list[tuple[str, str, Callable[[list[float]], bool]]] = [
+    ("Сервис отвечает Prometheus (1 да, 0 нет)", 'up{job="$job"}', lambda values: min(values) < 1),
+    ("Память процесса, байты", 'process_resident_memory_bytes{job="$job"}', _moved(0.3)),
+    ("Процессор, занято ядер", 'rate(process_cpu_seconds_total{job="$job"}[1m])', _moved(0.5, floor=0.5)),
+    (
+        "Перезапуски контейнеров за 10 минут",
+        'increase(kube_pod_container_status_restarts_total{namespace="$namespace",pod="$pod"}[10m])',
+        lambda values: max(values) > 0,
     ),
-    Query(
-        name="Память контейнера, байты",
-        expr='container_memory_working_set_bytes{namespace="$namespace",pod="$pod",container!=""}',
+    (
+        "Память контейнера, байты",
+        'container_memory_working_set_bytes{namespace="$namespace",pod="$pod",container!=""}',
+        _moved(0.3),
     ),
 ]
+
+
+# Метрики сервера от node_exporter. Сервер ищется по имени или адресу из алерта: у сервиса и у сборщика
+# метрик на одной машине порты разные, а имя машины одно, поэтому порт в отборе не учитывается.
+# Показывается только то, что вышло за разумные пределы: полный диск, кончившаяся память, перегруз.
+_ON_HOST = 'instance=~"$__host(:[0-9]+)?"'
+_DISKS = _ON_HOST + ',fstype!~"tmpfs|overlay|squashfs|ramfs|devtmpfs|nsfs"'
+HOST_CATALOGUE: list[tuple[str, str, Callable[[list[float]], bool]]] = [
+    (
+        "Диск сервера занят, доля от 0 до 1",
+        f"max by (mountpoint) (1 - node_filesystem_avail_bytes{{{_DISKS}}} / node_filesystem_size_bytes{{{_DISKS}}})",
+        lambda values: max(values) > 0.85,
+    ),
+    (
+        "Свободная память сервера, доля от 0 до 1",
+        f"node_memory_MemAvailable_bytes{{{_ON_HOST}}} / node_memory_MemTotal_bytes{{{_ON_HOST}}}",
+        lambda values: min(values) < 0.1,
+    ),
+    (
+        "Нагрузка сервера на одно ядро (load5 делить на число ядер)",
+        f'node_load5{{{_ON_HOST}}} / count without (cpu, mode) (node_cpu_seconds_total{{{_ON_HOST},mode="idle"}})',
+        lambda values: max(values) > 1.5,
+    ),
+    (
+        "Процессы, убитые сервером за нехватку памяти, за 10 минут",
+        f"increase(node_vmstat_oom_kill{{{_ON_HOST}}}[10m])",
+        lambda values: max(values) > 0,
+    ),
+    (
+        "Процессор сервера ждёт диск, доля времени от 0 до 1",
+        f'avg without (cpu, mode) (rate(node_cpu_seconds_total{{{_ON_HOST},mode="iowait"}}[1m]))',
+        lambda values: max(values) > 0.2,
+    ),
+]
+
+
+def host_of(alert: Alert) -> str:
+    """Имя или адрес машины, о которой алерт. Пусто, если по меткам его не понять."""
+    for key in ("node", "nodename", "host", "hostname"):
+        if alert.labels.get(key):
+            return alert.labels[key]
+    return alert.labels.get("instance", "").rsplit(":", 1)[0]
 
 
 @dataclass(frozen=True)
@@ -67,6 +125,7 @@ class _Ask:
     expr: str  # готовое выражение, метки уже подставлены
     quiet: bool = False  # пустой ответ или ошибку не показывать: запрос подобран автоматически
     mine: bool = False  # оставить только ряды, которые относятся к этому алерту
+    worth: Callable[[list[float]], bool] | None = None  # показывать ряд, только если он говорит о чём-то
 
 
 def _top_level(expr: str, tokens: tuple[str, ...]) -> list[tuple[int, str]]:
@@ -179,10 +238,15 @@ class PrometheusCollector:
             asks.append(_Ask(name, value, quiet=True, mine=True))
             asks += [_Ask(f"Часть правила: {_short(part)}", part, quiet=True, mine=True) for part in split_ratio(value)]
         known = {a.expr for a in asks}
-        for q in CATALOGUE:
-            expr = alert.render(q.expr)
-            if not alert.missing_labels(q.expr) and expr not in known:
-                asks.append(_Ask(q.name, expr, quiet=True))
+        for name, template, worth in CATALOGUE:
+            expr = alert.render(template)
+            if not alert.missing_labels(template) and expr not in known:
+                asks.append(_Ask(name, expr, quiet=True, worth=worth))
+        host = host_of(alert)
+        if host and re.fullmatch(r"[\w.-]+", host):
+            pattern = re.escape(host).replace("\\-", "-")
+            for name, template, worth in HOST_CATALOGUE:
+                asks.append(_Ask(name, template.replace("$__host", pattern), quiet=True, worth=worth))
         return asks
 
     async def collect(self, alert: Alert, start: datetime, end: datetime) -> list[Evidence]:
@@ -218,6 +282,8 @@ class PrometheusCollector:
                 for series in result[: self.cfg.max_series]:
                     labels = ",".join(f"{k}={v}" for k, v in series["metric"].items() if k != "__name__")
                     points = [(float(t), float(v)) for t, v in series["values"]]
+                    if ask.worth is not None and points and not ask.worth([v for _, v in points]):
+                        continue
                     suffix = f" ({labels})" if labels else ""
                     lines.append(f"{ask.name}{suffix}: {summarize(points, start.timestamp())}")
         if not lines:
@@ -231,10 +297,16 @@ class PrometheusCollector:
             rules = (await client.get(f"{self.url}/api/v1/rules", params={"type": "alert"})).json()
             calls = await self._calls(client)
             seen = await self._containers(client) if system_map.auto else []
+            hosts = await self._hosts(client) if system_map.auto else []
         active = targets["data"]["activeTargets"]
         groups = rules["data"]["groups"]
         if system_map.auto:
             self._map_from_targets(system_map, active, groups)
+            for host in hosts:
+                if system_map.component(HOSTS, host.name) is None:
+                    system_map.components.append(host)
+                    if HOSTS not in system_map.namespaces:
+                        system_map.namespaces.append(HOSTS)
             for namespace, name, kind, count in seen:
                 # сервис, который мониторинг сам не опрашивает, но о котором знают метрики кластера или машины
                 if system_map.component(namespace, name) is None and system_map.named(name) is None:
@@ -285,6 +357,56 @@ class PrometheusCollector:
             except (httpx.HTTPError, KeyError, ValueError):
                 continue  # метрики нет или запрос не прошёл: связи из неё просто не будет
         return calls
+
+    async def _hosts(self, client: httpx.AsyncClient) -> list[Component]:
+        """Серверы, на которых стоит node_exporter: имя, ядра, память, самый занятый диск."""
+
+        async def ask(query: str) -> list[dict[str, Any]]:
+            try:
+                r = await client.get(f"{self.url}/api/v1/query", params={"query": query})
+                r.raise_for_status()
+                return list(r.json()["data"]["result"])
+            except (httpx.HTTPError, KeyError, ValueError):
+                return []
+
+        def by_instance(series: list[dict[str, Any]]) -> dict[str, float]:
+            found = {}
+            for one in series:
+                try:
+                    found[str(one["metric"]["instance"])] = float(one["value"][1])
+                except (KeyError, IndexError, TypeError, ValueError):
+                    continue  # ответ не того вида: без этой цифры карта обойдётся
+            return found
+
+        names = await ask("node_uname_info")
+        if not names:
+            return []
+        cores = by_instance(await ask('count by (instance) (node_cpu_seconds_total{mode="idle"})'))
+        memory = by_instance(await ask("node_memory_MemTotal_bytes"))
+        skip = 'fstype!~"tmpfs|overlay|squashfs|ramfs|devtmpfs|nsfs"'
+        disk = by_instance(
+            await ask(
+                f"max by (instance) (1 - node_filesystem_avail_bytes{{{skip}}} / node_filesystem_size_bytes{{{skip}}})"
+            )
+        )
+        up = by_instance(await ask('up{job=~".*node.*"}'))
+        hosts = []
+        for series in names:
+            instance = str(series["metric"].get("instance", ""))
+            name = str(series["metric"].get("nodename") or instance.rsplit(":", 1)[0])
+            if not name or "nodename" not in series["metric"]:
+                continue  # это не ответ node_exporter
+            facts = []
+            if instance in cores:
+                facts.append(f"ядер {cores[instance]:.0f}")
+            if instance in memory:
+                facts.append(f"память {memory[instance] / 2**30:.0f} ГиБ")
+            if instance in disk:
+                facts.append(f"самый занятый диск заполнен на {disk[instance] * 100:.0f}%")
+            host = Component(HOSTS, name, HOST_KIND, facts=facts, metrics_jobs=[str(series["metric"].get("job", ""))])
+            host.down = int(up.get(instance, 1) == 0)
+            hosts.append(host)
+        return hosts
 
     async def _containers(self, client: httpx.AsyncClient) -> list[tuple[str, str, str, int]]:
         """Сервисы из метрик кластера (kube-state-metrics) и машины (cAdvisor): где, имя, вид, сколько."""

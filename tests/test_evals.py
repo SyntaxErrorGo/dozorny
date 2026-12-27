@@ -120,3 +120,16 @@ def test_recorded_data_has_no_secrets(scenario):
 
     text = data_block(scenario.case.alert, scenario.case.evidence)
     assert redact(text).masked == 0
+
+
+def test_scenario_recorded_without_a_config_is_measured_without_a_playbook():
+    bare = {s.name: s.bare for s in SCENARIOS}
+    assert bare["docker-shop-down"] and bare["loki-db-down"] and not bare["db-down"]
+    scenario = next(s for s in RECORDED if s.name == "docker-shop-down")
+    reasoner = FakeReasoner()
+    asyncio.run(evals.run([scenario], reasoner, [PLAYBOOK], 1))
+    # плейбук стенда описывает базу данных: в запрос к модели он попасть не должен
+    assert "Postgres" not in reasoner.prompts[0].text and "Проверки, которые дежурный" not in reasoner.prompts[0].text
+    usual = next(s for s in RECORDED if s.name == "db-down")
+    asyncio.run(evals.run([usual], reasoner, [PLAYBOOK], 1))
+    assert "Postgres" in reasoner.prompts[1].text

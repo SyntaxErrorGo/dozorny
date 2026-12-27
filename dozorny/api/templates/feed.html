@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Расследования dozorny{% endblock %}
 {% block body %}
-<main data-live>
+<main class="feedview" data-live>
   {% if missing %}
   <p class="gone">Расследования №{{ missing }} нет.</p>
   {% endif %}
@@ -9,69 +9,73 @@
   <section class="intro">
     <h1>Расследования</h1>
     <p class="now" data-fresh="watch" data-mood="{{ watch.mood }}">{{ watch.text }}</p>
-    {% if total %}
-    <dl class="count" data-fresh="numbers">
-      <div><dt>Расследований</dt><dd>{{ summary.incidents }}</dd></div>
-      <div><dt>С выводом</dt><dd>{{ summary.concluded }}</dd></div>
-      <div><dt>Доказательств подтверждено</dt><dd>{{ summary.quotes_found }} из {{ summary.quotes }}</dd></div>
-      <div><dt>Оценено людьми</dt><dd>{{ summary.correct + summary.partial + summary.wrong }}</dd></div>
-    </dl>
-    {% endif %}
   </section>
 
   {% if not total %}
   <p class="empty">Пока смотреть не на что. Расследования появятся, как только мониторинг пришлёт первый алерт на
     <span class="code">/webhook/alertmanager</span>.</p>
   {% else %}
-  <form class="search" method="get" action="/" role="search">
-    {% if show %}<input type="hidden" name="show" value="{{ show }}">{% endif %}
-    {% if by_severity %}<input type="hidden" name="sort" value="severity">{% endif %}
-    <input type="text" name="q" value="{{ query }}" placeholder="Найти по алерту, сервису или причине" aria-label="Поиск по расследованиям" maxlength="100">
-    <button type="submit">Найти</button>
-    {% if query %}<a href="{{ '/?show=' ~ show if show else '/' }}">Сбросить</a>{% endif %}
-  </form>
-  <nav class="filters" aria-label="Что показать" data-fresh="filters">
-    {% for f in filters %}
-    <a href="/?{% if f.key %}show={{ f.key }}{% endif %}{% if query %}{% if f.key %}&amp;{% endif %}q={{ query | urlencode }}{% endif %}" {% if f.key == show %}aria-current="true"{% endif %}>{{ f.name }} <span>{{ f.count }}</span></a>
-    {% endfor %}
-  </nav>
+  <div class="desk">
+    <aside class="rail">
+      <nav class="filters" aria-label="Что показать" data-fresh="filters">
+        {% for f in filters %}
+        <a href="/?{% if f.key %}show={{ f.key }}{% endif %}{% if query %}{% if f.key %}&amp;{% endif %}q={{ query | urlencode }}{% endif %}" {% if f.key == show %}aria-current="true"{% endif %}>{{ f.name }} <span>{{ f.count }}</span></a>
+        {% endfor %}
+      </nav>
+      <dl class="count" data-fresh="numbers">
+        <div><dt>Расследований</dt><dd>{{ summary.incidents }}</dd></div>
+        <div><dt>С выводом</dt><dd>{{ summary.concluded }}</dd></div>
+        <div><dt>Доказательств подтверждено</dt><dd>{{ summary.quotes_found }} из {{ summary.quotes }}</dd></div>
+        <div><dt>Оценено людьми</dt><dd>{{ summary.correct + summary.partial + summary.wrong }}</dd></div>
+      </dl>
+    </aside>
 
-  {% set keep = ('show=' ~ show ~ '&' if show else '') ~ ('q=' ~ (query | urlencode) ~ '&' if query else '') %}
-  <p class="sort">Сначала:
-    <a href="/?{{ keep }}" {% if not by_severity %}aria-current="true"{% endif %}>новые</a>
-    <a href="/?{{ keep }}sort=severity" {% if by_severity %}aria-current="true"{% endif %}>важные</a>
-  </p>
+    <div class="tools">
+      <form class="search" method="get" action="/" role="search">
+        {% if show %}<input type="hidden" name="show" value="{{ show }}">{% endif %}
+        {% if by_severity %}<input type="hidden" name="sort" value="severity">{% endif %}
+        <input type="text" name="q" value="{{ query }}" placeholder="Найти по алерту, сервису или причине" aria-label="Поиск по расследованиям" maxlength="100">
+        <button type="submit">Найти</button>
+        {% if query %}<a href="{{ '/?show=' ~ show if show else '/' }}">Сбросить</a>{% endif %}
+      </form>
+      {% set keep = ('show=' ~ show ~ '&' if show else '') ~ ('q=' ~ (query | urlencode) ~ '&' if query else '') %}
+      <p class="sort">Сначала
+        <a href="/?{{ keep }}" {% if not by_severity %}aria-current="true"{% endif %}>новые</a>
+        <a href="/?{{ keep }}sort=severity" {% if by_severity %}aria-current="true"{% endif %}>важные</a>
+      </p>
+    </div>
 
-  <div class="feed" data-fresh="feed">
-    {% if not rows %}
-    <p class="empty">{% if query %}По запросу «{{ query }}» ничего не нашлось.{% else %}Под этот отбор ничего не попало.{% endif %}</p>
-    {% endif %}
-    {% for i in rows %}
-    <a class="card" href="/investigations/{{ i.id }}">
-      <span class="head">
-        <span class="badges">
-          {% if i.severity.name %}<span class="badge s-{{ i.severity.rank }}" title="Важность из мониторинга: {{ i.severity.raw }}">{{ i.severity.name }}</span>{% endif %}
-          <span class="badge b-{{ i.glyph_class }}" title="{{ i.glyph_title }}">{{ i.glyph }}</span>
+    <div class="feed" data-fresh="feed">
+      {% if not rows %}
+      <p class="empty">{% if query %}По запросу «{{ query }}» ничего не нашлось.{% else %}Под этот отбор ничего не попало.{% endif %}</p>
+      {% endif %}
+      {% for i in rows %}
+      <a class="card sev-{{ i.severity.rank }}" href="/investigations/{{ i.id }}">
+        <span class="head">
+          <span class="badges">
+            {% if i.severity.name %}<span class="badge s-{{ i.severity.rank }}" title="Важность из мониторинга: {{ i.severity.raw }}">{{ i.severity.name }}</span>{% endif %}
+            <span class="badge b-{{ i.glyph_class }}" title="{{ i.glyph_title }}">{{ i.glyph }}</span>
+          </span>
+          <time datetime="{{ i.created_at }}" data-when>{{ i.created_at | stamp }} UTC</time>
         </span>
-        <time datetime="{{ i.created_at }}" data-when>{{ i.created_at | stamp }} UTC</time>
-      </span>
-      {% if i.cause %}
-      <span class="cause">{{ i.cause }}</span>
-      {% endif %}
-      <span class="what" title="Правило в мониторинге: {{ i.alert_name }}">{{ i.title }}{% if i.subject %} <em>{{ i.subject }}</em>{% endif %}{% if i.merged_into %}, разобран в №{{ i.merged_into }}{% endif %}</span>
-      {% for j in i.joined %}
-      <span class="joined">Та же поломка: {{ j.title }}</span>
+        {% if i.cause %}
+        <span class="cause">{{ i.cause }}</span>
+        {% endif %}
+        <span class="what" title="Правило в мониторинге: {{ i.alert_name }}">{{ i.title }}{% if i.subject %} <em>{{ i.subject }}</em>{% endif %}{% if i.merged_into %}, разобран в №{{ i.merged_into }}{% endif %}</span>
+        {% for j in i.joined %}
+        <span class="joined">Та же поломка: {{ j.title }}</span>
+        {% endfor %}
+        {% if i.cause %}
+        <span class="facts">
+          <span class="q-{{ 'all' if i.quotes_total and i.quotes_verified == i.quotes_total else 'part' }}">Подтверждено данными: {{ i.quotes_verified }} из {{ i.quotes_total }}</span>
+          {% if i.confidence %}<span>Уверенность: {{ i.confidence | confidence }}</span>{% endif %}
+          {% if i.took %}<span>Разбор занял {{ i.took }}</span>{% endif %}
+          <span class="verdict-{{ i.verdict or 'none' }}">Оценка: {{ i.verdict | verdict }}</span>
+        </span>
+        {% endif %}
+      </a>
       {% endfor %}
-      {% if i.cause %}
-      <span class="facts">
-        <span>Подтверждено данными: {{ i.quotes_verified }} из {{ i.quotes_total }}</span>
-        {% if i.confidence %}<span>Уверенность: {{ i.confidence | confidence }}</span>{% endif %}
-        {% if i.took %}<span>Разбор занял {{ i.took }}</span>{% endif %}
-        <span class="verdict-{{ i.verdict or 'none' }}">Оценка: {{ i.verdict | verdict }}</span>
-      </span>
-      {% endif %}
-    </a>
-    {% endfor %}
+    </div>
   </div>
   {% endif %}
 </main>

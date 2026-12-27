@@ -15,7 +15,7 @@ def test_migrations_apply_once_and_reopening_keeps_data(tmp_path):
     first.enqueue(make_alert(), NOW)
     first.close()
     second = SQLiteStore(path)
-    assert second.migrate() == 6  # номер последней миграции
+    assert second.migrate() == 7  # номер последней миграции
     assert len(second.recent(10)) == 1
     assert second._db.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
 

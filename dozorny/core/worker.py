@@ -12,9 +12,9 @@ from prometheus_client import Counter
 
 from ..ports import Collector, Notifier, Reasoner, Store
 from ..redact import redact
-from . import links
+from . import changes, links
 from .incident import PastCase, group_key, history_lines, late_note
-from .models import Alert, Playbook
+from .models import Alert, Evidence, Playbook
 from .pipeline import investigate
 from .policy import decide
 
@@ -103,6 +103,12 @@ class Worker:
         # у алерта вне Kubernetes метки namespace нет: ему подходит группа сервисов без namespace, если она есть
         return system_map.describe(system_map.home(alert.labels, alert.subject_values())) if system_map else ""
 
+    def _changes(self, alert: Alert, start: datetime, end: datetime) -> list[Evidence]:
+        """Что менялось у сервиса и его соседей перед алертом. Пусто, если карты нет или ничего не менялось."""
+        rows = self.store.changes(changes.lookback(start), end)
+        found = changes.evidence_for(links.current_map(self.store), rows, alert) if rows else None
+        return [found] if found else []
+
     def _history(self, alert: Alert, investigation_id: int) -> list[str]:
         """Что было по такому же алерту раньше. Берётся из базы, модель в этом не участвует."""
         since = self._clock() - timedelta(days=HISTORY_DAYS)
@@ -171,6 +177,7 @@ class Worker:
                 system_context=self._system_context(alert),
                 related=related,
                 history=self._history(alert, investigation_id),
+                extra=lambda start, end: self._changes(alert, start, end),
             )
             outcome.report += f"\nРасследование №{investigation_id}"
             self.store.complete(investigation_id, outcome, self._clock())
