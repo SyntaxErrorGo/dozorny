@@ -90,7 +90,8 @@ def test_map_endpoint_needs_the_secret_and_says_when_there_is_no_map():
     with TestClient(app) as client:
         assert client.get("/api/map").status_code == 401
         assert client.get("/api/map", headers=AUTH).status_code == 404
-        worker.store.save_map({"namespaces": ["shop"], "components": []}, worker._clock())
+        saved = {"discovered_at": worker._clock().isoformat(), "namespaces": ["shop"], "components": []}
+        worker.store.save_map(saved, worker._clock())
         assert client.get("/api/map", headers=AUTH).json()["namespaces"] == ["shop"]
 
 

@@ -21,6 +21,14 @@ class Intake(Protocol):
     def parse(self, payload: dict[str, Any]) -> list[Alert]: ...
 
 
+class AlertFeed(Protocol):
+    """Источник, у которого dozorny сам спрашивает, какие алерты сейчас горят."""
+
+    name: str
+
+    async def firing(self) -> list[Alert]: ...
+
+
 class Collector(Protocol):
     """Собирает данные из одного источника за окно и возвращает их уже сжатыми."""
 
@@ -111,3 +119,9 @@ class Store(Protocol):
     def latest_map(self) -> dict[str, Any] | None: ...
 
     def add_feedback(self, investigation_id: int, verdict: str, comment: str, author: str, now: datetime) -> bool: ...
+
+    def note_link(self, source: str, target: str, port: str, example: str, now: datetime) -> None:
+        """Запоминает, что сервис source обращается к target: это видно по строке example из его логов."""
+        ...
+
+    def links(self) -> list[dict[str, Any]]: ...

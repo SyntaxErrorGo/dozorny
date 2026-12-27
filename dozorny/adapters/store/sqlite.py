@@ -215,9 +215,16 @@ class SQLiteStore:
                     (investigation_id, ev.source, ev.title, redact(ev.text).text, json.dumps(ev.stats), int(ev.ok)),
                 )
             self._db.execute(
-                "INSERT OR REPLACE INTO reports (investigation_id, diagnosis_json, text, checks_json) "
-                "VALUES (?, ?, ?, ?)",
-                (investigation_id, diagnosis, outcome.report, checks),
+                "INSERT OR REPLACE INTO reports (investigation_id, diagnosis_json, text, checks_json, prompt, answer) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    investigation_id,
+                    diagnosis,
+                    outcome.report,
+                    checks,
+                    redact(outcome.prompt).text or None,
+                    redact(outcome.answer).text or None,
+                ),
             )
             self._db.execute("COMMIT")
         except BaseException:
@@ -254,9 +261,13 @@ class SQLiteStore:
         item = dict(row)
         item["alert"] = json.loads(item.pop("alert_json"))
         report = self._db.execute(
-            "SELECT diagnosis_json, text, checks_json FROM reports WHERE investigation_id = ?", (investigation_id,)
+            "SELECT diagnosis_json, text, checks_json, prompt, answer FROM reports WHERE investigation_id = ?",
+            (investigation_id,),
         ).fetchone()
         item["report"] = report["text"] if report else None
+        # у расследований, сделанных до появления этих полей, запроса и ответа модели в базе нет
+        item["prompt"] = report["prompt"] if report else None
+        item["answer"] = report["answer"] if report else None
         item["diagnosis"] = json.loads(report["diagnosis_json"]) if report and report["diagnosis_json"] else None
         # у расследований, сделанных до появления этого поля, проверки есть только в тексте отчёта
         item["checks"] = json.loads(report["checks_json"]) if report and report["checks_json"] else None
@@ -315,7 +326,8 @@ class SQLiteStore:
         items = []
         for row in rows:
             item = dict(row)
-            item["labels"] = json.loads(item.pop("alert_json"))["labels"]
+            alert = json.loads(item.pop("alert_json"))
+            item["labels"], item["annotations"] = alert["labels"], alert.get("annotations") or {}
             diagnosis = json.loads(item.pop("diagnosis_json") or "null") or {}
             claims = diagnosis.get("evidence") or []
             item["cause"] = diagnosis.get("cause")
@@ -334,6 +346,18 @@ class SQLiteStore:
         self._db.execute(
             "DELETE FROM system_maps WHERE id NOT IN (SELECT id FROM system_maps ORDER BY id DESC LIMIT 10)"
         )
+
+    def note_link(self, source: str, target: str, port: str, example: str, now: datetime) -> None:
+        self._db.execute(
+            "INSERT INTO links (source, target, port, example, first_seen, last_seen) VALUES (?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT (source, target) DO UPDATE SET seen = seen + 1, last_seen = excluded.last_seen, "
+            "example = excluded.example, port = CASE WHEN excluded.port = '' THEN port ELSE excluded.port END",
+            (source, target, port, redact(example).text, _iso(now), _iso(now)),
+        )
+
+    def links(self) -> list[dict[str, Any]]:
+        rows = self._db.execute("SELECT source, target, port, example, seen, first_seen, last_seen FROM links")
+        return [dict(r) for r in rows]
 
     def latest_map(self) -> dict[str, Any] | None:
         row = self._db.execute("SELECT map_json FROM system_maps ORDER BY id DESC LIMIT 1").fetchone()

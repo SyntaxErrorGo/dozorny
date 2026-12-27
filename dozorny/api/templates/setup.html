@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+{% block title %}Подключение dozorny{% endblock %}
+{% block body %}
+<main class="setup">
+  <h1>Подключение</h1>
+  {% if origin == "empty" %}
+  <p class="lead">dozorny запущен, но пока ни к чему не подключён. Хватит адреса Prometheus: сервисы, алерты и запросы к метрикам он найдёт сам. В Alertmanager ничего настраивать не надо.</p>
+  {% elif locked %}
+  <p class="lead">Адреса заданы {{ "файлом конфига" if origin == "file" else "переменными окружения" }}, менять их нужно там же.
+    Подключены источники: <span class="code">{{ sources | join(", ") }}</span>.
+    Алерты dozorny {{ "забирает у Prometheus сам" if polling else "получает через вебхук" }}.</p>
+  {% else %}
+  <p class="lead">Подключены источники: <span class="code">{{ sources | join(", ") }}</span>. Адреса можно поменять, сервис перезапускать не нужно.</p>
+  {% endif %}
+
+  {% if note %}<p class="{{ 'done' if note == 'Подключено.' else 'error' }}">{{ note }}{% if note == "Подключено." %}
+    <a href="/map">Посмотреть карту системы</a> или <a href="/">перейти к расследованиям</a>.{% endif %}</p>{% endif %}
+
+  {% if probes %}
+  <ul class="probes">
+    {% for p in probes %}
+    <li><span class="badge {{ 'b-sure' if p.ok else 'b-bad' }}">{{ "Отвечает" if p.ok else "Не отвечает" }}</span> <b>{{ p.name }}</b> <span>{{ p.text }}</span></li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+
+  {% if not locked %}
+  <form method="post" action="/setup">
+    <label>Адрес Prometheus
+      <input type="text" name="prometheus" value="{{ form.prometheus }}" placeholder="http://prometheus:9090" required>
+      <small>Обязательно. Отсюда берутся метрики, правила алертов и сами алерты.</small>
+    </label>
+    <label>Адрес Loki
+      <input type="text" name="loki" value="{{ form.loki }}" placeholder="http://loki:3100">
+      <small>Логи. Необязательно, но без логов разбор заметно слабее.</small>
+    </label>
+    <label>Адрес OpenSearch или Elasticsearch
+      <input type="text" name="opensearch" value="{{ form.opensearch }}" placeholder="http://opensearch:9200">
+      <small>Если логи лежат там, а не в Loki.</small>
+    </label>
+    <div class="pair">
+      <label>Адрес модели
+        <input type="text" name="llm_base_url" value="{{ form.llm_base_url }}" placeholder="http://localhost:11434/v1">
+      </label>
+      <label>Название модели
+        <input type="text" name="llm_model" value="{{ form.llm_model }}" placeholder="qwen2.5:3b">
+      </label>
+    </div>
+    <button type="submit" class="primary">Проверить и подключить</button>
+  </form>
+  {% endif %}
+</main>
+{% endblock %}

@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 
 class ConfigError(Exception):
@@ -42,10 +43,22 @@ class Notify(_Strict):
     telegram: Telegram = Telegram()
 
 
+class Poll(_Strict):
+    """Откуда dozorny сам забирает горящие алерты, чтобы не настраивать вебхук в Alertmanager."""
+
+    type: Literal["prometheus"]
+    url: str
+    interval_s: float = Field(default=30, ge=5, le=600)
+    timeout_s: float = Field(default=10, gt=0)
+
+
 class Intake(_Strict):
     token_env: str = "DOZORNY_TOKEN"
     # вебхук и API без секрета. Только для закрытой сети, где чужой запрос исключён.
     allow_anonymous: bool = False
+    # Секрет не задан: придумать его при первом запуске, сохранить рядом с базой и написать в журнал.
+    generate_token: bool = False
+    poll: list[Poll] = []
 
 
 class Storage(_Strict):
@@ -78,6 +91,8 @@ class Grouping(_Strict):
 class Discovery(_Strict):
     # Какие namespace агент осматривает сам, чтобы построить карту системы. Пусто: осмотра нет.
     namespaces: list[str] = []
+    # Без списка namespace: сервисами считается всё, что опрашивает Prometheus. Подходит и без Kubernetes.
+    auto: bool = False
 
 
 class Config(_Strict):
@@ -87,11 +102,19 @@ class Config(_Strict):
     storage: Storage = Storage()
     window: Window = Window()
     cooldown_min: float = Field(default=10, ge=0)
-    sources: list[dict[str, Any]] = Field(min_length=1)
+    sources: list[dict[str, Any]] = []
     playbooks: list[Playbook] = []
     discovery: Discovery = Discovery()
     grouping: Grouping = Grouping()
     notify: Notify = Notify()
+    # Откуда взялись настройки: файл, переменные окружения, экран подключения или пока ниоткуда.
+    origin: Literal["file", "env", "setup", "empty"] = "file"
+
+    @model_validator(mode="after")
+    def _needs_sources(self) -> Config:
+        if not self.sources and self.origin != "empty":
+            raise ValueError("sources: нужен хотя бы один источник")
+        return self
 
 
 def explain(exc: ValidationError, prefix: str = "") -> str:
@@ -117,12 +140,86 @@ def _override_llm(data: dict[str, Any]) -> None:
             llm[field] = value
 
 
+# Запуск без файла конфига: хватает адреса Prometheus, остальное dozorny подбирает сам.
+ENV_PROMETHEUS, ENV_LOKI, ENV_OPENSEARCH = "DOZORNY_PROMETHEUS_URL", "DOZORNY_LOKI_URL", "DOZORNY_OPENSEARCH_URL"
+
+
+# Адреса, которые человек ввёл на экране подключения. Лежат рядом с базой и переживают перезапуск.
+SETUP_PATH = Path("data") / "setup.json"
+SETUP_FIELDS = ("prometheus", "loki", "opensearch", "llm_base_url", "llm_model")
+DEFAULT_LLM = {"base_url": "http://localhost:11434/v1", "model": "qwen2.5:3b"}
+
+
+def from_addresses(given: dict[str, str]) -> dict[str, Any]:
+    """Конфиг из одних адресов: остальное dozorny подбирает сам. Без адреса Prometheus источников нет."""
+    prometheus = given.get("prometheus", "").strip().rstrip("/")
+    loki = given.get("loki", "").strip().rstrip("/")
+    opensearch = given.get("opensearch", "").strip().rstrip("/")
+    sources: list[dict[str, Any]] = []
+    intake: dict[str, Any] = {"generate_token": True}
+    if prometheus:
+        sources.append({"type": "prometheus", "url": prometheus})
+        intake["poll"] = [{"type": "prometheus", "url": prometheus}]
+    if loki:
+        sources.append({"type": "loki", "url": loki})
+    if opensearch:
+        sources.append(
+            {
+                "type": "opensearch",
+                "url": opensearch,
+                "index": "*,-.*",  # все индексы, кроме служебных
+                "message_field": ["message", "msg", "log"],
+                "filter": "auto",
+            }
+        )
+    llm = {
+        "base_url": given.get("llm_base_url", "").strip().rstrip("/") or DEFAULT_LLM["base_url"],
+        "model": given.get("llm_model", "").strip() or DEFAULT_LLM["model"],
+    }
+    return {"llm": llm, "sources": sources, "intake": intake, "discovery": {"auto": bool(prometheus)}}
+
+
+def from_env() -> dict[str, Any] | None:
+    """Конфиг из переменных окружения. None, если адрес Prometheus не задан."""
+    given = {
+        "prometheus": os.environ.get(ENV_PROMETHEUS, ""),
+        "loki": os.environ.get(ENV_LOKI, ""),
+        "opensearch": os.environ.get(ENV_OPENSEARCH, ""),
+    }
+    return from_addresses(given) if given["prometheus"].strip() else None
+
+
+def saved_setup() -> dict[str, str]:
+    try:
+        data = json.loads(SETUP_PATH.read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        return {}
+    return {k: str(data.get(k, "")) for k in SETUP_FIELDS} if isinstance(data, dict) else {}
+
+
+def save_setup(given: dict[str, str]) -> None:
+    SETUP_PATH.parent.mkdir(parents=True, exist_ok=True)
+    data = {k: given.get(k, "").strip() for k in SETUP_FIELDS}
+    SETUP_PATH.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    SETUP_PATH.chmod(0o600)
+
+
 def load(path: str | None = None) -> Config:
-    path = path or os.environ.get("DOZORNY_CONFIG", "config.yaml")
+    explicit = path or os.environ.get("DOZORNY_CONFIG")
+    path = explicit or "config.yaml"
     try:
         data = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
     except FileNotFoundError:
-        raise ConfigError(f"файл конфига не найден: {path}") from None
+        if explicit:
+            raise ConfigError(f"файл конфига не найден: {path}") from None
+        # Файла нет, и его никто не называл: берём адреса из переменных, потом те, что введены на экране подключения.
+        # Если нет и их, сервис всё равно запускается и ждёт, пока адрес введут в интерфейсе.
+        data, origin = from_env(), "env"
+        if data is None:
+            given = saved_setup()
+            data, origin = from_addresses(given), "setup" if given.get("prometheus") else "empty"
+        data["origin"] = origin
+        path = {"env": "переменные окружения", "setup": str(SETUP_PATH), "empty": "без конфига"}[origin]
     except yaml.YAMLError as exc:
         raise ConfigError(f"{path}: это не YAML: {exc}") from None
     if not isinstance(data, dict):

@@ -12,11 +12,12 @@ from prometheus_client import Counter
 
 from ..ports import Collector, Notifier, Reasoner, Store
 from ..redact import redact
+from . import links
 from .incident import PastCase, group_key, history_lines, late_note
 from .models import Alert, Playbook
 from .pipeline import investigate
 from .policy import decide
-from .sysmap import SystemMap
+from .sysmap import NO_NAMESPACE
 
 log = logging.getLogger("dozorny")
 
@@ -88,14 +89,20 @@ class Worker:
             self.store.enqueue(safe, now, key, leader)
             self._wake.set()
             if leader is not None:
+                log.info("шаг 1/7 алерт %s принят и присоединён к расследованию №%s: та же поломка", alert.name, leader)
                 return "joined"
+            wait = f", жду соседние алерты {self.group_wait.total_seconds():.0f} с" if key else ""
+            log.info("шаг 1/7 алерт %s принят, метки %s%s", alert.name, dict(alert.labels), wait)
+        else:
+            reason = "он уже погас" if decision == "resolved" else "такой же недавно разбирали"
+            log.info("алерт %s пропущен: %s", alert.name, reason)
         return decision
 
     def _system_context(self, alert: Alert) -> str:
         """Описание namespace алерта из последней карты системы. Пусто, если осмотра ещё не было."""
-        namespace = alert.labels.get("namespace")
-        raw = self.store.latest_map() if namespace else None
-        return SystemMap.from_json(raw).describe(namespace) if raw and namespace else ""
+        system_map = links.current_map(self.store)
+        # у алерта вне Kubernetes метки namespace нет: ему подходит группа сервисов без namespace, если она есть
+        return system_map.describe(alert.labels.get("namespace", NO_NAMESPACE)) if system_map else ""
 
     def _history(self, alert: Alert, investigation_id: int) -> list[str]:
         """Что было по такому же алерту раньше. Берётся из базы, модель в этом не участвует."""
@@ -152,6 +159,8 @@ class Worker:
             return False
         investigation_id, alert, related = claimed
         MERGED.inc(len(related))
+        names = ", вместе с ним: " + ", ".join(a.name for a in related) if related else ", соседних алертов не пришло"
+        log.info("шаг 2/7 расследование №%s начато: %s%s", investigation_id, alert.name, names)
         try:
             outcome = await investigate(
                 alert,
@@ -166,12 +175,16 @@ class Worker:
             )
             outcome.report += f"\nРасследование №{investigation_id}"
             self.store.complete(investigation_id, outcome, self._clock())
+            found = links.learn(self.store, alert, outcome.evidence, self._clock())
+            if found:
+                log.info("        в логах замечено связей с другими сервисами: %s", found)
         except Exception as exc:  # ошибка в нашем коде: помечаем и идём дальше, очередь не должна встать
             CRASHES.inc()
             log.exception("расследование №%s (%s) упало", investigation_id, alert.name)
             self.store.fail(investigation_id, f"{type(exc).__name__}: {exc}", self._clock())
             return True
         await asyncio.gather(*(self._notify(n, alert.name, outcome.report) for n in self.notifiers))
+        log.info("шаг 7/7 расследование №%s закончено, итог: %s", investigation_id, outcome.result)
         return True
 
     def _housekeeping(self) -> None:

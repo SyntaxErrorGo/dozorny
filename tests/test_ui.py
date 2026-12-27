@@ -58,7 +58,9 @@ def test_feed_and_investigation_show_the_verdict_of_the_verifier():
         sign_in(client)
         feed = client.get("/").text
         assert "ShopHighErrorRate" in feed and "Сервис не может подключиться к базе." in feed
-        assert "1 ✓" in feed and "1 ✗" in feed and "не оценено" in feed
+        # одна цитата из двух выдумана: на карточке это сказано словами, без знаков, которые надо расшифровывать
+        assert "Есть сомнения" in feed and "Подтверждено данными: 1 из 2" in feed
+        assert "Уверенность: высокая" in feed and "Оценка: не оценено" in feed
 
         page = client.get("/investigations/1")
         assert page.headers["content-security-policy"].startswith("default-src 'self'")
@@ -106,7 +108,7 @@ def test_text_from_logs_and_from_the_model_cannot_inject_markup():
         sign_in(client)
         for path in ("/", "/investigations/1"):
             text = client.get(path).text
-            assert "<script>alert" not in text and "<svg" not in text and "<img src=x" not in text
+            assert "<script>alert" not in text and "<svg onload" not in text and "<img src=x" not in text
             assert "&lt;script&gt;alert(3)&lt;/script&gt;" in text
 
 
@@ -132,11 +134,131 @@ def test_every_state_without_a_conclusion_has_a_name_and_a_hint():
     assert all(hint for _, hint in map(_state, [{"status": s} for s in ("queued", "running", "failed")]))
 
 
+def test_page_shows_the_path_of_the_investigation_and_the_talk_with_the_model():
+    app, worker = make()
+    investigate(worker)
+    with TestClient(app) as client:
+        sign_in(client)
+        text = client.get("/investigations/1").text
+        assert "Как шло расследование" in text
+        for step in ("Алерт принят", "Ожидание", "Сбор и сжатие данных", "Маскирование", "Модель", "Проверка ответа"):
+            assert step in text
+        assert "ответили все источники: 1" in text and "fake-model" in text and "токены 100+20" in text
+        assert "цитат найдено в данных: 1 из 2" in text  # одна цитата выдумана, шаг проверки это показывает
+        # запрос к модели и её ответ целиком, оба после маскирования
+        assert "Что получила модель" in text and "ДАННЫЕ (цитаты бери только отсюда)" in text
+        assert "Что ответила модель" in text and "No space left on device" in text
+        assert "supersecret" not in text
+        saved = worker.store.get(1)
+        assert "supersecret" not in saved["prompt"] and saved["answer"].startswith("{")
+
+
+def test_path_points_at_the_step_that_failed():
+    from conftest import BrokenCollector, FakeCollector
+
+    app, worker = make(collectors=[FakeCollector(), BrokenCollector()], reasoner=FakeReasoner(fail=True))
+    investigate(worker)
+    with TestClient(app) as client:
+        sign_in(client)
+        text = client.get("/investigations/1").text
+        assert "не ответило источников: 1 из 2" in text and "fake-model не ответила" in text
+        assert "проверять нечего" in text
+        # модель не ответила, но запрос к ней сохранён: по нему видно, что она должна была разобрать
+        assert "Что получила модель" in text and "Что ответила модель" not in text
+
+
+def test_secret_in_the_answer_of_the_model_is_masked_before_it_is_saved():
+    leaky = {**GOOD_ANSWER, "cause": "В конфиге пароль password=hunter2hunter2"}
+    _, worker = make(reasoner=FakeReasoner(json.dumps(leaky, ensure_ascii=False)))
+    investigate(worker)
+    assert "hunter2hunter2" not in worker.store.get(1)["answer"]
+
+
+def test_feed_has_a_summary_and_can_be_narrowed_to_what_needs_a_look():
+    app, worker = make()
+    investigate(worker, fingerprint="a")  # одна цитата из двух выдумана
+    worker.reasoner = FakeReasoner(fail=True)
+    investigate(worker, fingerprint="b")  # без вывода
+    with TestClient(app) as client:
+        sign_in(client)
+        feed = client.get("/").text
+        assert "data-live" in feed  # лента обновляется сама
+        assert "<dt>Расследований</dt><dd>2</dd>" in feed and "<dt>С выводом</dt><dd>1</dd>" in feed
+        assert "<dt>Доказательств подтверждено</dt><dd>1 из 2</dd>" in feed
+        assert "<dt>Оценено людьми</dt><dd>0</dd>" in feed
+        assert 'data-mood="watch"' in feed and "Сейчас тихо" in feed  # сейчас никто не разбирается
+
+        silent = client.get("/?show=silent").text
+        assert "Модель не ответила" in silent and "Сервис не может подключиться к базе." not in silent
+        doubt = client.get("/?show=doubt").text
+        assert "Сервис не может подключиться к базе." in doubt and "Модель не ответила" not in doubt
+
+        client.post("/investigations/1/feedback", content="verdict=wrong")
+        rated = client.get("/").text
+        assert "<dt>Оценено людьми</dt><dd>1</dd>" in rated and "Оценка: неверно" in rated
+        assert "Под этот отбор ничего не попало" in client.get("/?show=unrated").text
+        assert "Сервис не может подключиться к базе." in client.get("/?show=wrong").text
+        assert client.get("/?show=<script>").status_code == 200  # незнакомый отбор это просто вся лента
+
+
+def test_unfinished_investigation_page_refreshes_itself_and_finished_one_does_not():
+    app, worker = make()
+    worker.submit(make_alert())
+    client = TestClient(app)  # без запуска сервиса: иначе фоновый разбор закончится раньше, чем откроется страница
+    sign_in(client)
+    waiting = client.get("/investigations/1").text
+    assert "<main data-live>" in waiting and "Страница обновится сама" in waiting
+    busy = client.get("/").text
+    assert 'data-mood="busy"' in busy and "Сейчас разбирается №1" in busy and "Разбирается" in busy
+    asyncio.run(worker.run_once())
+    done = client.get("/investigations/1").text
+    assert "<main>" in done and "data-live" not in done
+
+
+def test_alert_is_named_by_its_description_and_feed_can_be_searched():
+    app, worker = make()
+    worker.submit(make_alert(annotations={"summary": "Больше 20% запросов заканчиваются ошибкой"}))
+    asyncio.run(worker.run_once())
+    client = TestClient(app)
+    sign_in(client)
+    feed = client.get("/").text
+    # человеку показано описание из мониторинга, имя правила осталось в подсказке
+    assert "Больше 20% запросов заканчиваются ошибкой" in feed and "Правило в мониторинге: ShopHighErrorRate" in feed
+    page = client.get("/investigations/1").text
+    assert "<h1>Больше 20% запросов заканчиваются ошибкой</h1>" in page
+    assert 'data-copy="job=shop"' in page and 'data-copy="ShopHighErrorRate"' in page  # метки копируются по клику
+
+    for query in ("запросов ошибкой", "SHOP", "подключиться к базе"):  # по описанию, по метке, по причине
+        assert "Сервис не может подключиться к базе." in client.get("/", params={"q": query}).text
+    nothing = client.get("/", params={"q": "kafka"}).text
+    assert "ничего не нашлось" in nothing and "Сервис не может подключиться к базе." not in nothing
+
+
+def test_feed_shows_severity_and_can_put_the_most_important_first():
+    from datetime import UTC, datetime
+
+    from dozorny.core.models import Alert
+
+    app, worker = make()
+    for name, severity in (("Disk", "warning"), ("Db", "critical"), ("Noise", "")):
+        labels = {"alertname": name, "job": name.lower(), **({"severity": severity} if severity else {})}
+        worker.submit(Alert(name, "firing", labels, {}, datetime.now(UTC), name))
+        asyncio.run(worker.run_once())
+    client = TestClient(app)
+    sign_in(client)
+    feed = client.get("/").text
+    assert "Критичный" in feed and "Средняя важность" in feed
+    assert feed.index(">Noise") < feed.index(">Db") < feed.index(">Disk")  # по умолчанию свежие сверху
+    ranked = client.get("/?sort=severity").text
+    assert ranked.index(">Db") < ranked.index(">Disk") < ranked.index(">Noise")  # без важности в самом низу
+    assert "Критичный" in client.get("/investigations/2").text
+
+
 def test_map_page_and_empty_states():
     app, worker = make()
     with TestClient(app) as client:
         sign_in(client)
-        assert "Расследований пока нет" in client.get("/").text
+        assert "Пока смотреть не на что" in client.get("/").text
         assert "Карты пока нет" in client.get("/map").text
         now = worker._clock()
         system = SystemMap(now, ["shop"], [Component("shop", "gateway", "Deployment", 2, depends_on=["orders"])])

@@ -69,7 +69,16 @@ async def investigate(
 ) -> Outcome:
     """related: алерты того же инцидента. Они добавляют метки для сбора данных и идут в выжимку списком."""
     start, end = window_for(alert, before, after)
+    log.info(
+        "шаг 3/7 собираю данные за окно %s..%s UTC из источников: %s",
+        f"{start:%H:%M:%S}",
+        f"{end:%H:%M:%S}",
+        ", ".join(c.name for c in collectors) or "нет ни одного",
+    )
     evidence = await collect_evidence(merge_labels(alert, related), collectors, start, end)
+    for ev in evidence:
+        stats = ", ".join(f"{k}={v}" for k, v in ev.stats.items()) or "без счётчиков"
+        log.info("        %s: «%s» %s", ev.source, ev.title, stats if ev.ok else "НЕ ОТВЕТИЛ")
     neighbours = related_evidence(alert, related)
     if neighbours is not None:
         evidence.insert(0, neighbours)
@@ -112,11 +121,18 @@ async def reason(
     prompt = join(redact(guidance_block(playbook, system_context)), data)
     masked = prompt.masked
     REDACTED.inc(masked)
+    log.info(
+        "шаг 4/7 выжимка готова: %s символов, спрятано секретов: %s, плейбук: %s",
+        len(prompt.text),
+        masked,
+        playbook.name if playbook else "нет",
+    )
 
     diagnosis: Diagnosis | None = None
     fallback, note, result = "", "", "ok"
     prompt_tokens = completion_tokens = 0
     llm_seconds = 0.0
+    asked = answered = ""
     if not evidence:
         fallback = (
             "Для этого алерта в конфиге нет ни одного подходящего запроса: всем источникам нужны метки, "
@@ -127,8 +143,12 @@ async def reason(
         fallback, result = "Ни один источник не ответил, разбирать нечего. Ошибки источников ниже.", "no_data"
     else:
         try:
+            asked = f"{system_prompt()}\n\n{prompt.text}"
             t0 = time.monotonic()
+            log.info("шаг 5/7 спрашиваю модель %s, запрос %s", reasoner.model, PROMPT_VERSION)
             answer = await reasoner.ask(system_prompt(), prompt, dx.SCHEMA)
+            # ответ модели повторяет куски данных, а иногда и то, чего в данных не было: маскируем и его
+            answered = redact(answer.text).text
             llm_seconds = time.monotonic() - t0
             prompt_tokens, completion_tokens = answer.prompt_tokens, answer.completion_tokens
             LLM_SECONDS.observe(llm_seconds)
@@ -147,8 +167,18 @@ async def reason(
                     + "\n\nСобранные данные:"
                 )
             else:
+                log.info(
+                    "        модель ответила за %.0f с (токены %s+%s): %s",
+                    llm_seconds,
+                    prompt_tokens,
+                    completion_tokens,
+                    diagnosis.cause,
+                )
+                log.info("шаг 6/7 проверяю цитаты модели по собранным данным")
                 for claim in diagnosis.evidence:
                     CLAIMS.labels(str(claim.verified).lower()).inc()
+                    mark = "найдена" if claim.verified else f"НЕ НАЙДЕНА ({claim.note or 'нет в данных'})"
+                    log.info("        цитата %s: %s", mark, claim.quote[:120])
         except Exception as exc:  # модель недоступна: отдаём собранное как есть
             log.warning("модель недоступна: %s", exc)
             fallback = f"Модель не ответила ({type(exc).__name__}). Вывода нет, собранные данные ниже."
@@ -184,4 +214,6 @@ async def reason(
         completion_tokens=completion_tokens,
         llm_seconds=llm_seconds,
         checks=chosen_checks(diagnosis, playbook),
+        prompt=asked,
+        answer=answered,
     )

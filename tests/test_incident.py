@@ -237,7 +237,8 @@ def test_pages_show_which_alerts_were_investigated_together_and_past_cases():
     with TestClient(app) as client:
         client.post("/login", content="token=s3cret", follow_redirects=False)
         feed = client.get("/").text
-        assert "Та же поломка, что в №1" in feed
+        # соседний алерт показан внутри своего расследования, отдельной строки у него нет
+        assert "Та же поломка: База недоступна по сети" in feed and 'href="/investigations/2"' not in feed
 
         leader = client.get("/investigations/1").text
         assert "Вместе с ним загорелись и разобраны здесь же:" in leader

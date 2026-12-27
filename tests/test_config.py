@@ -99,10 +99,13 @@ def test_typo_in_field_name_is_reported_with_its_path(tmp_path):
 
 
 def test_bad_source_is_reported_with_its_index(tmp_path):
-    cfg = config.load(write(tmp_path, GOOD.replace("queries: [{name: q, expr: up}]", "queries: []")))
+    cfg = config.load(write(tmp_path, GOOD.replace("queries: [{name: q, expr: up}]", "queries: [{name: q}]")))
     with pytest.raises(config.ConfigError) as err:
         wiring.build(cfg)
-    assert "sources.0.queries" in str(err.value)
+    assert "sources.0.queries.0.expr" in str(err.value)
+    # без своих запросов источник не ошибка: он подбирает их сам
+    auto = wiring.build(config.load(write(tmp_path, GOOD.replace("queries: [{name: q, expr: up}]", "queries: []"))))
+    assert auto.worker.collectors[0].auto
 
 
 def test_unknown_source_type_lists_the_known_ones(tmp_path):

@@ -14,6 +14,8 @@ from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, generate_latest
 from pydantic import BaseModel, Field
 
+from ..core import links
+from ..core.poller import poll_forever
 from ..wiring import Deps
 from .ui import mount_ui
 
@@ -29,28 +31,57 @@ class FeedbackIn(BaseModel):
     author: str = Field(default="", max_length=100)
 
 
+MAP_REFRESH_S = 600
+
+
 def create_app(deps: Deps) -> FastAPI:
     worker = deps.worker
 
     @contextlib.asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         task = asyncio.create_task(worker.run_forever())
-        survey = asyncio.create_task(_survey())  # осмотр при старте не задерживает приём алертов
+        start_background()
         try:
             yield
         finally:
-            survey.cancel()
+            await stop_background()
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await task
 
     app = FastAPI(title="dozorny", lifespan=lifespan)
 
+    # Осмотр системы и опрос алертов зависят от источников. Когда источники меняют на экране подключения,
+    # эти задачи перезапускаются, а разбор очереди идёт как шёл.
+    background: list[asyncio.Task[None]] = []
+
+    def start_background() -> None:
+        background.append(asyncio.create_task(_survey()))  # осмотр при старте не задерживает приём алертов
+        background.extend(asyncio.create_task(poll_forever(feed, worker, every)) for feed, every in deps.feeds)
+
+    async def stop_background() -> None:
+        for job in background:
+            job.cancel()
+        for job in background:
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await job
+        background.clear()
+
+    async def reload() -> None:
+        await stop_background()
+        start_background()
+
+    deps.reload = reload
+
     async def _survey() -> None:
-        try:
-            await deps.refresh_map()
-        except Exception:
-            log.exception("осмотр системы при старте не удался")
+        while True:
+            try:
+                await deps.refresh_map()
+            except Exception:
+                log.exception("осмотр системы не удался")
+            if not deps.auto_map:
+                return  # карта по списку namespace строится один раз, обновляет её команда discover
+            await asyncio.sleep(MAP_REFRESH_S)  # сервисы и правила у мониторинга меняются, карта не должна устареть
 
     def auth(request: Request) -> None:
         if not deps.token:
@@ -95,10 +126,10 @@ def create_app(deps: Deps) -> FastAPI:
 
     @app.get("/api/map", dependencies=[Depends(auth)])
     async def system_map() -> dict[str, Any]:
-        data = worker.store.latest_map()
-        if data is None:
+        found = links.current_map(worker.store)
+        if found is None:
             raise HTTPException(404, "карты системы ещё нет: осмотр не настроен или не выполнялся")
-        return data
+        return found.to_json()
 
     @app.get("/healthz")
     async def healthz() -> dict[str, Any]:

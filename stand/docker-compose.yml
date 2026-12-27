@@ -76,6 +76,39 @@ services:
     # токен Zabbix создаёт make zabbix, без Zabbix файла нет и это не ошибка
     env_file: [{path: .env.zabbix, required: false}]
 
+  # --- Лёгкая установка: поднимается командой make auto. Второй dozorny без файла конфига, ему даны только адреса.
+  # Алерты он забирает у Prometheus сам, запросы подбирает сам, логи берёт из Loki.
+  loki:
+    profiles: [auto]
+    image: grafana/loki:3.3.2
+    command: ["-config.file=/etc/loki/local-config.yaml"]
+    mem_limit: 384m
+    restart: "no"
+
+  fluent-bit-loki:
+    profiles: [auto]
+    image: fluent/fluent-bit:3.2
+    volumes:
+      - "logs:/logs:ro"
+      - "./fluent-bit-loki.conf:/fluent-bit/etc/fluent-bit.conf:ro"
+      - "./parsers-shop.conf:/fluent-bit/etc/parsers-shop.conf:ro"
+    depends_on: [loki]
+    mem_limit: 64m
+    restart: "no"
+
+  dozorny-auto:
+    profiles: [auto]
+    build: {context: .., target: runtime}
+    environment:
+      DOZORNY_PROMETHEUS_URL: http://prometheus:9090
+      DOZORNY_LOKI_URL: http://loki:3100
+      DOZORNY_LLM_BASE_URL: http://ollama:11434/v1
+      DOZORNY_TOKEN: stand-only-token  # учебный секрет стенда. Без него dozorny придумал бы свой и написал в журнал
+    volumes: ["data-auto:/app/data"]
+    ports: ["127.0.0.1:18082:8080"]
+    mem_limit: 300m
+    restart: "no"
+
   # --- Zabbix: поднимается отдельно командой make zabbix, остальному стенду не нужен ---
   zabbix-db:
     profiles: [zabbix]
@@ -136,6 +169,7 @@ services:
 
 volumes:
   logs:
+  data-auto:
   ollama:
   data:
   zabbix-db:

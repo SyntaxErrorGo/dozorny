@@ -1,14 +1,18 @@
 {% extends "base.html" %}
 {% block title %}Вход в dozorny{% endblock %}
 {% block body %}
-<main class="login">
-  <a class="mark" href="/">◉ <span>dozorny</span></a>
-  <h1>Вход</h1>
-  <p class="muted">Нужен тот же секрет, с которым мониторинг отправляет сюда алерты.</p>
-  <form method="post" action="/login">
-    <input type="password" name="token" aria-label="Секрет" autocomplete="current-password" autofocus required>
-    <button type="submit">Войти</button>
-  </form>
-  {% if error %}<p class="error">{{ error }}</p>{% endif %}
+{# Тот же глаз, что на лендинге: скрипт eye.js рисует его на двух холстах и ставит над блоком .copy #}
+<main class="hero" id="hero">
+  <canvas id="glow" aria-hidden="true"></canvas>
+  <canvas id="eye" role="img" aria-label="Большой красный глаз, нарисованный символами. Он следит за курсором и иногда моргает."></canvas>
+  <div class="copy">
+    <h1>Вход в dozorny</h1>
+    <form method="post" action="/login">
+      <input type="password" name="token" aria-label="Секрет" placeholder="Секрет вебхука, DOZORNY_TOKEN" autocomplete="current-password" autofocus required>
+      <button type="submit">Войти</button>
+    </form>
+    {% if error %}<p class="error">{{ error }}</p>{% endif %}
+  </div>
 </main>
 {% endblock %}
+{% block scripts %}<script src="/static/eye.js?v={{ assets }}"></script>{% endblock %}

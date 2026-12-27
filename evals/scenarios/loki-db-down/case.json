@@ -1,0 +1,39 @@
+{
+  "alert": {
+    "name": "ShopHighErrorRate",
+    "status": "firing",
+    "labels": {
+      "alertname": "ShopHighErrorRate",
+      "job": "shop",
+      "severity": "critical"
+    },
+    "annotations": {
+      "summary": "Больше 20% запросов к shop заканчиваются ошибкой 5xx"
+    },
+    "starts_at": "2026-12-27T18:15:45.476925+00:00",
+    "fingerprint": "prom:4baa6afb2176983a"
+  },
+  "window_start": "2026-12-27T18:00:45.476925+00:00",
+  "window_end": "2026-12-27T18:16:46.344360+00:00",
+  "evidence": [
+    {
+      "source": "prometheus",
+      "title": "Метрики за окно (время в UTC)",
+      "text": "Величина из правила алерта (алерт срабатывает при > 0.2) (job=shop): в начале 0, минимум 0, максимум 1 в 18:16:30, сейчас 1\nЧасть правила: sum by (job) (rate(http_requests_total{job=\"shop\",status=~\"5..\"}[1m])) (job=shop): в начале 0, минимум 0, максимум 3.564 в 18:16:30, сейчас 3.545\nЧасть правила: sum by (job) (rate(http_requests_total{job=\"shop\"}[1m])) (job=shop): в начале 4.436, минимум 3.545, максимум 4.545 в 18:07:45, сейчас 3.545\nСервис отвечает Prometheus (1 да, 0 нет) (instance=shop:8000,job=shop): всё время ровно 1\nПамять процесса, байты (instance=shop:8000,job=shop): всё время ровно 6.509e+07\nПроцессор, занято ядер (instance=shop:8000,job=shop): в начале 0.03527, минимум 0.009636, максимум 0.03618 в 18:02:00, сейчас 0.01018",
+      "stats": {
+        "series": 6
+      },
+      "ok": true
+    },
+    {
+      "source": "loki",
+      "title": "Логи за окно, свёрнутые в шаблоны (время в UTC)",
+      "text": "Всего строк за окно: 4205, разобрано последних 2000, разных шаблонов: 2, показано 2.\nx276  18:15:28..18:16:45  [ОШИБКА; НОВОЕ, до этого в окне не встречалось]\n    order 815053 failed: OperationalError: failed to resolve host 'db': [Errno -2] Name or service not known\nx1724  18:09:00..18:15:27  [НОВОЕ, до этого в окне не встречалось]\n    order 858910 created in 6 ms",
+      "stats": {
+        "lines": 2000,
+        "templates": 2
+      },
+      "ok": true
+    }
+  ]
+}

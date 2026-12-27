@@ -1,0 +1,11 @@
+title: База остановлена, dozorny запущен без конфига
+story: >
+  Та же поломка, что в db-down, но данные собрал dozorny, которому дали только адреса Prometheus и Loki.
+  Алерт он забрал сам, запросы к метрикам подобрал по правилу алерта, логи нашёл в Loki по метке сервиса.
+  Плейбука в этом режиме нет.
+alert: ShopHighErrorRate
+expect:
+  cause_all:
+    - [баз, db, postgres]
+    - [подключ, недоступ, resolve, не найден, не отвеча, name or service, имя, имени, соедин]
+  evidence_any: ["failed to resolve host", "connection refused", "name or service not known"]

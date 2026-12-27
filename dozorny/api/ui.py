@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 from datetime import UTC, datetime, timedelta
@@ -18,8 +19,11 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
+from .. import config, wiring
+from ..core import links
 from ..core.incident import times_word
 from ..wiring import Deps
+from . import probe
 
 HERE = Path(__file__).parent
 COOKIE = "dozorny_session"
@@ -38,8 +42,12 @@ STAT = {
     "alerts": "алертов",
 }
 STATE = {
-    "queued": ("Ждёт очереди", "Расследование начнётся, как только закончится предыдущее."),
-    "running": ("Расследуется", "Идёт сбор данных или ждём ответ модели. Обнови страницу через минуту."),
+    "queued": (
+        "Ждёт очереди",
+        "Расследование начнётся, как только закончится предыдущее и пройдёт ожидание соседних алертов. "
+        "Страница обновится сама.",
+    ),
+    "running": ("Расследуется", "Идёт сбор данных или ждём ответ модели. Страница обновится сама."),
     "failed": ("Расследование упало", "Это ошибка в самом dozorny. Причина записана в его логах."),
     "unparsed": (
         "Модель ответила не в том формате",
@@ -55,6 +63,9 @@ STATE = {
 # метки алерта, по которым видно, о ком он
 SUBJECT_LABELS = ("deployment", "statefulset", "pod", "queue", "job", "instance", "host")
 HISTORY_DAYS = 30  # за сколько дней показывать прошлые случаи по такому же алерту
+
+# Метка содержимого стилей и скрипта: с ней браузер не показывает новую страницу со старыми стилями из кэша.
+ASSETS = hashlib.sha256(b"".join(f.read_bytes() for f in sorted((HERE / "static").iterdir()))).hexdigest()[:10]
 
 SECURITY_HEADERS = {
     "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
@@ -89,8 +100,307 @@ def _subject(labels: dict[str, str]) -> str:
     return next((labels[k] for k in SUBJECT_LABELS if labels.get(k)), "")
 
 
+def _is_url(value: str) -> bool:
+    return value.startswith(("http://", "https://")) and len(value) > 10 and " " not in value
+
+
+def _took(seconds: float | None) -> str:
+    if seconds is None:
+        return ""
+    if seconds < 1:
+        return "меньше секунды"
+    minutes, rest = divmod(round(seconds), 60)
+    return f"{minutes} мин {rest} с" if minutes else f"{rest} с"
+
+
+def _between(start: Any, end: Any) -> float | None:
+    a, b = _when(start), _when(end)
+    return max((b - a).total_seconds(), 0.0) if a and b else None
+
+
+def _trail(item: dict[str, Any]) -> dict[str, Any] | None:
+    """Путь одного расследования по шагам: что делалось, сколько заняло и где споткнулось.
+
+    Собирается из того, что уже лежит в базе. Нужен, чтобы по готовому отчёту было видно,
+    где dozorny сработал, а где нет: источник не ответил, модель промолчала, цитаты не сошлись.
+    """
+    if item["status"] != "done" or item.get("merged_into"):
+        return None
+    result = item.get("result") or ""
+    waited = _between(item["created_at"], item.get("started_at"))
+    worked = _between(item.get("started_at"), item.get("finished_at"))
+    model_s = float(item.get("llm_seconds") or 0)
+    collected = max(worked - model_s, 0.0) if worked is not None else None
+    sources = [ev for ev in item["evidence"] if ev["source"] != "dozorny"]
+    silent = [ev for ev in sources if not ev["ok"]]
+
+    steps: list[dict[str, Any]] = [{"name": "Алерт принят", "text": f"{_stamp(item['created_at'])} UTC", "mark": "ok"}]
+    neighbours = len(item.get("merged") or [])
+    steps.append(
+        {
+            "name": "Ожидание",
+            "text": "очередь и пауза на соседние алерты"
+            + (f", за это время пришло ещё {neighbours}" if neighbours else ", соседних не пришло"),
+            "took": _took(waited),
+            "mark": "ok",
+        }
+    )
+    if not sources:
+        collect = {"text": "ни один запрос из конфига не подошёл этому алерту по меткам", "mark": "bad"}
+    elif silent:
+        collect = {"text": f"не ответило источников: {len(silent)} из {len(sources)}", "mark": "bad"}
+    else:
+        collect = {"text": f"ответили все источники: {len(sources)}", "mark": "ok"}
+    steps.append({"name": "Сбор и сжатие данных", "took": _took(collected), "sources": sources, **collect})
+    if item.get("masked") is not None:
+        steps.append({"name": "Маскирование", "text": f"спрятано значений: {item['masked']}", "mark": "ok"})
+
+    if result == "no_data":
+        steps.append({"name": "Модель", "text": "не вызывалась: разбирать нечего", "mark": "skip"})
+    elif result == "llm_failed":
+        steps.append({"name": "Модель", "text": f"{item.get('model') or ''} не ответила", "mark": "bad"})
+    else:
+        tokens = f", токены {item['prompt_tokens']}+{item['completion_tokens']}" if item.get("prompt_tokens") else ""
+        steps.append(
+            {
+                "name": "Модель",
+                "text": f"{item.get('model') or ''}, запрос {item.get('prompt_version') or ''}{tokens}",
+                "took": _took(model_s),
+                "mark": "ok",
+            }
+        )
+
+    diagnosis = item.get("diagnosis")
+    if diagnosis:
+        claims = diagnosis.get("evidence") or []
+        found = sum(1 for c in claims if c.get("verified"))
+        text = f"цитат найдено в данных: {found} из {len(claims)}" if claims else "модель не привела ни одной цитаты"
+        text += f", проверок из плейбука выбрано: {len(item.get('checks') or [])}"
+        steps.append(
+            {"name": "Проверка ответа", "text": text, "mark": "ok" if claims and found == len(claims) else "bad"}
+        )
+    elif result == "unparsed":
+        steps.append({"name": "Проверка ответа", "text": "ответ не в том формате, проверить нельзя", "mark": "bad"})
+    else:
+        steps.append({"name": "Проверка ответа", "text": "проверять нечего", "mark": "skip"})
+
+    total = _between(item["created_at"], item.get("finished_at"))
+    done_at = f"{_stamp(item.get('finished_at'))} UTC"
+    steps.append({"name": "Отчёт готов", "text": done_at, "took": _took(total), "mark": "ok"})
+
+    # полоса времени: доли ожидания, сбора и модели. В процентах, чтобы рисовать без встроенных стилей.
+    parts = [
+        ("wait", "ожидание", waited or 0.0),
+        ("collect", "сбор данных", collected or 0.0),
+        ("model", "модель", model_s),
+    ]
+    whole = sum(p[2] for p in parts)
+    bar, x = [], 0.0
+    for key, name, seconds in parts:
+        if not seconds:
+            continue  # шага не было, например модель не вызывалась
+        width = round(seconds / whole * 100, 2) if whole else 0.0
+        bar.append({"key": key, "name": name, "x": round(x, 2), "width": width, "took": _took(seconds)})
+        x += width
+    return {"steps": steps, "bar": bar if whole else []}
+
+
+BARS = {"high": "▮▮▮", "medium": "▮▮▯", "low": "▮▯▯"}
+MARKS = {"correct": "✓", "partial": "≈", "wrong": "✗", None: "·"}
+
+
+def _glyph(item: dict[str, Any]) -> tuple[str, str, str]:
+    """Итог расследования словами для плашки: подпись, класс для цвета и пояснение в подсказке."""
+    if item["status"] in ("queued", "running"):
+        return "Разбирается", "busy", "dozorny собирает данные или ждёт ответ модели"
+    if item["status"] == "failed":
+        return "Сбой расследования", "bad", "ошибка в самом dozorny, причина в его логах"
+    if item.get("merged_into"):
+        return "Разобран с соседним", "none", "алерт той же поломки, отчёт у них общий"
+    if not item.get("cause"):
+        return _state(item)[0], "none", _state(item)[1]
+    total, found = item.get("quotes_total", 0), item.get("quotes_verified", 0)
+    if total and found == total:
+        return "Причина найдена", "sure", "все доказательства модели нашлись в собранных данных"
+    if found:
+        return "Есть сомнения", "doubt", "часть доказательств модели в собранных данных не нашлась"
+    return "Не подтверждено", "bad", "ни одно доказательство модели в собранных данных не нашлось"
+
+
+def _plural(n: int, one: str, few: str, many: str) -> str:
+    if n % 10 == 1 and n % 100 != 11:
+        return one
+    return few if n % 10 in (2, 3, 4) and n % 100 not in (12, 13, 14) else many
+
+
+def _quotes(found: int, total: int) -> str:
+    """Цитаты квадратами: закрашенный найден в данных, пустой нет. Длинный ряд обрезается."""
+    found, total = min(found, 8), min(total, 8)
+    return "■" * found + "□" * (total - found)
+
+
+def _ago(then: Any, now: datetime) -> str:
+    at = _when(then)
+    if at is None:
+        return ""
+    seconds = max((now - at).total_seconds(), 0)
+    if seconds < 90:
+        return "минуту"
+    if seconds < 5400:
+        return f"{round(seconds / 60)} мин"
+    if seconds < 129600:
+        return f"{round(seconds / 3600)} ч"
+    return f"{round(seconds / 86400)} дн"
+
+
+def _watch(items: list[dict[str, Any]], now: datetime) -> dict[str, str]:
+    """Чем dozorny занят прямо сейчас. Это подпись под глазом и его настроение."""
+    busy = [i for i in items if i["status"] in ("queued", "running")]
+    if busy:
+        more = f", в очереди ещё {len(busy) - 1}" if len(busy) > 1 else ""
+        return {"mood": "busy", "text": f"Сейчас разбирается №{busy[-1]['id']}{more}"}
+    if items:
+        return {"mood": "watch", "text": f"Сейчас тихо, последний алерт был {_ago(items[0]['created_at'], now)} назад"}
+    return {"mood": "watch", "text": "Алертов ещё не было"}
+
+
+# Важность берётся из метки severity, как её прислал мониторинг. Разные системы называют уровни по-разному.
+SEVERITY = {
+    "critical": 0, "disaster": 0, "fatal": 0, "page": 0,
+    "high": 1, "error": 1, "major": 1,
+    "warning": 2, "average": 2, "medium": 2, "minor": 2,
+    "info": 3, "low": 3, "information": 3, "none": 3,
+}  # fmt: skip
+SEVERITY_NAMES = ["Критичный", "Высокая важность", "Средняя важность", "Низкая важность"]
+
+
+def _severity(labels: dict[str, str]) -> dict[str, Any]:
+    rank = SEVERITY.get((labels.get("severity") or labels.get("priority") or "").strip().lower())
+    if rank is None:
+        return {"rank": 4, "name": "", "raw": labels.get("severity", "")}
+    return {"rank": rank, "name": SEVERITY_NAMES[rank], "raw": labels.get("severity", "")}
+
+
+def _title(name: str, annotations: dict[str, str]) -> str:
+    """Название алерта для человека: описание из мониторинга, а если его нет, само имя правила."""
+    for key in ("summary", "description"):
+        text = (annotations.get(key) or "").strip()
+        if text:
+            return text
+    return name
+
+
+def _found(item: dict[str, Any], query: str) -> bool:
+    if not query:
+        return True
+    hay = " ".join([item["alert_name"], item["title"], item.get("cause") or "", *item["labels"].values()])
+    return all(word in hay.lower() for word in query.lower().split())
+
+
+def _decorate(item: dict[str, Any]) -> None:
+    item["title"] = _title(item["alert_name"], item.get("annotations") or {})
+    item["severity"] = _severity(item["labels"])
+    item["subject"] = _subject(item["labels"])
+    item["state"] = _state(item)[0]
+    item["glyph"], item["glyph_class"], item["glyph_title"] = _glyph(item)
+    item["quotes"] = _quotes(item["quotes_verified"], item["quotes_total"])
+    item["took"] = _took(_between(item["created_at"], item["finished_at"])) if item["finished_at"] else ""
+    at = _when(item["created_at"])
+    item["day"] = f"{at.day} {MONTHS[at.month - 1]}" if at else ""
+    item["clock"] = f"{at:%H:%M:%S}" if at else ""
+
+
+def _feed(
+    items: list[dict[str, Any]], show: str, now: datetime, query: str = "", by_severity: bool = False
+) -> dict[str, Any]:
+    """Всё, что нужно ленте: строки по дням, соседние алерты внутри своего расследования, сводка, отбор."""
+    for item in items:
+        _decorate(item)
+    by_id = {i["id"]: i for i in items}
+    for item in items:
+        item.setdefault("joined", [])
+    lone = []  # присоединённые алерты, чьё расследование не попало в список
+    for item in reversed(items):
+        leader = by_id.get(item["merged_into"]) if item["merged_into"] else None
+        if leader is not None:
+            leader["joined"].append(item)
+        elif item["merged_into"]:
+            lone.append(item["id"])
+    rows = [
+        i
+        for i in items
+        if (not i["merged_into"] or i["id"] in lone)
+        and _matches(i, show)
+        # ищем и по соседним алертам той же поломки: они живут внутри карточки
+        and (_found(i, query) or any(_found(j, query) for j in i["joined"]))
+    ]
+    if by_severity:
+        # сначала самое важное, внутри одной важности свежее выше. Сортировка устойчивая, порядок по времени уже есть.
+        rows.sort(key=lambda i: i["severity"]["rank"])
+    days: list[dict[str, Any]] = []
+    for row in rows:
+        if not days or days[-1]["day"] != row["day"]:
+            days.append({"day": row["day"], "rows": []})
+        days[-1]["rows"].append(row)
+    own = [i for i in items if not i["merged_into"]]
+    return {
+        "days": days,
+        "rows": rows,
+        "total": len(items),
+        "summary": _summary(items),
+        "strip": list(reversed(own[:48])),  # слева старые, справа свежие, как в логе
+        "filters": [
+            {"key": key, "name": name, "count": sum(1 for i in own if _matches(i, key))}
+            for key, name in FILTERS.items()
+        ],
+        "show": show,
+        "query": query,
+        "by_severity": by_severity,
+        "watch": _watch(items, now),
+    }
+
+
+FILTERS = {
+    "": "Все",
+    "silent": "Без вывода",
+    "doubt": "Есть сомнения",
+    "unrated": "Не оценены",
+    "wrong": "Оценены как ошибка",
+}
+
+
+def _matches(item: dict[str, Any], show: str) -> bool:
+    if show == "silent":
+        return item["status"] == "done" and not item["merged_into"] and not item["cause"]
+    if show == "doubt":
+        return bool(item["quotes_total"] > item["quotes_verified"])
+    if show == "unrated":
+        return bool(item["cause"]) and not item["verdict"]
+    if show == "wrong":
+        return item["verdict"] in ("wrong", "partial")
+    return True
+
+
+def _summary(items: list[dict[str, Any]]) -> dict[str, int]:
+    """Сводка по ленте. Считается по тому же списку, что показан, без отдельных запросов в базу."""
+    own = [i for i in items if not i["merged_into"]]
+    return {
+        "alerts": len(items),
+        "incidents": len(own),
+        "concluded": sum(1 for i in own if i["cause"]),
+        "quotes": sum(i["quotes_total"] for i in own),
+        "quotes_found": sum(i["quotes_verified"] for i in own),
+        "correct": sum(1 for i in own if i["verdict"] == "correct"),
+        "partial": sum(1 for i in own if i["verdict"] == "partial"),
+        "wrong": sum(1 for i in own if i["verdict"] == "wrong"),
+    }
+
+
 env = Environment(loader=FileSystemLoader(HERE / "templates"), autoescape=select_autoescape(["html"]))
 env.filters.update(
+    bars=lambda v: BARS.get(v, ""),
+    plural=_plural,
+    mark=lambda v: MARKS.get(v, "·"),
     stamp=_stamp,
     clock=_clock,
     confidence=lambda v: CONFIDENCE.get(v, v),
@@ -108,7 +418,7 @@ def mount_ui(app: FastAPI, deps: Deps) -> None:
         return not session or hmac.compare_digest(request.cookies.get(COOKIE, "").encode(), session.encode())
 
     def page(name: str, status: int = 200, **context: Any) -> HTMLResponse:
-        html = env.get_template(name).render(auth=bool(session), **context)
+        html = env.get_template(name).render(auth=bool(session), assets=ASSETS, **context)
         return HTMLResponse(html, status_code=status, headers=SECURITY_HEADERS)
 
     def to(path: str) -> RedirectResponse:
@@ -138,15 +448,80 @@ def mount_ui(app: FastAPI, deps: Deps) -> None:
         response.delete_cookie(COOKIE)
         return response
 
+    def addresses() -> dict[str, str]:
+        """Адреса для формы подключения: введённые раньше, а где их нет, те, с которыми сервис работает сейчас."""
+        given = config.saved_setup()
+        given.setdefault("llm_base_url", "")
+        given["llm_base_url"] = given.get("llm_base_url") or deps.llm_base_url
+        given["llm_model"] = given.get("llm_model") or deps.worker.reasoner.model
+        return given
+
+    def setup_page(given: dict[str, str], probes: list[probe.Probe], note: str = "", status: int = 200) -> Response:
+        return page(
+            "setup.html",
+            status=status,
+            nav="setup",
+            form=given,
+            probes=probes,
+            note=note,
+            origin=deps.origin,
+            locked=deps.origin in ("file", "env"),
+            sources=[c.name for c in deps.worker.collectors],
+            polling=bool(deps.feeds),
+        )
+
+    @app.get("/setup", include_in_schema=False)
+    async def setup_form(request: Request) -> Response:
+        if not signed_in(request):
+            return to("/login")
+        return setup_page(addresses(), [])
+
+    @app.post("/setup", include_in_schema=False)
+    async def setup(request: Request) -> Response:
+        if not signed_in(request):
+            return to("/login")
+        if deps.origin in ("file", "env"):
+            return to("/setup")  # адреса заданы снаружи, с экрана их не меняют
+        raw = parse_qs((await request.body()).decode(errors="replace"))
+        given = {k: (raw.get(k) or [""])[0].strip().rstrip("/")[:300] for k in config.SETUP_FIELDS}
+        given["llm_base_url"] = given["llm_base_url"] or deps.llm_base_url
+        given["llm_model"] = given["llm_model"] or deps.worker.reasoner.model
+        if not given["prometheus"]:
+            return setup_page(given, [], "Нужен хотя бы адрес Prometheus: без него неоткуда брать алерты.", 422)
+        wrong = [k for k in ("prometheus", "loki", "opensearch", "llm_base_url") if given[k] and not _is_url(given[k])]
+        if wrong:
+            return setup_page(given, [], "Адрес должен начинаться с http:// или https://", 422)
+
+        checks = [probe.prometheus(given["prometheus"])]
+        if given["loki"]:
+            checks.append(probe.loki(given["loki"]))
+        if given["opensearch"]:
+            checks.append(probe.opensearch(given["opensearch"]))
+        checks.append(probe.model(given["llm_base_url"], given["llm_model"]))
+        probes = list(await asyncio.gather(*checks))
+        # Источники должны ответить все. Модель может быть временно выключена: без неё отчёты приходят
+        # с собранными данными, но без вывода, поэтому её молчание подключению не мешает.
+        if not all(p.ok for p in probes if p.name != "Модель"):
+            return setup_page(
+                given, probes, "Не подключено: исправь адреса, которые не ответили, или очисти поле.", 422
+            )
+        config.save_setup(given)
+        wiring.reconfigure(deps, config.load())
+        if deps.reload is not None:
+            await deps.reload()
+        return setup_page(given, probes, "Подключено.")
+
     @app.get("/", include_in_schema=False)
     async def feed(request: Request) -> Response:
         if not signed_in(request):
             return to("/login")
-        items = store.recent(200)
-        for item in items:
-            item["subject"] = _subject(item["labels"])
-            item["state"] = _state(item)[0]
-        return page("feed.html", nav="feed", items=items)
+        if deps.origin == "empty":
+            return to("/setup")  # подключать ещё нечего: первым делом спрашиваем адрес
+        show = request.query_params.get("show", "")
+        show = show if show in FILTERS else ""
+        query = request.query_params.get("q", "").strip()[:100]
+        by_severity = request.query_params.get("sort") == "severity"
+        return page("feed.html", nav="feed", **_feed(store.recent(200), show, datetime.now(UTC), query, by_severity))
 
     @app.get("/investigations/{investigation_id}", include_in_schema=False)
     async def investigation(investigation_id: int, request: Request) -> Response:
@@ -154,8 +529,20 @@ def mount_ui(app: FastAPI, deps: Deps) -> None:
             return to("/login")
         item = store.get(investigation_id)
         if item is None:
-            return page("feed.html", status=404, nav="feed", items=[])
+            empty = _feed([], "", datetime.now(UTC))
+            return page("feed.html", status=404, nav="feed", missing=investigation_id, **empty)
         item["state"], item["state_hint"] = _state(item)
+        claims = (item.get("diagnosis") or {}).get("evidence") or []
+        item["quotes_total"], item["quotes_verified"] = len(claims), sum(1 for c in claims if c.get("verified"))
+        item["cause"] = (item.get("diagnosis") or {}).get("cause")
+        item["glyph"], item["glyph_class"], item["glyph_title"] = _glyph(item)
+        item["quotes"] = _quotes(item["quotes_verified"], item["quotes_total"])
+        item["took"] = _took(_between(item["created_at"], item.get("finished_at"))) if item.get("finished_at") else ""
+        # строка из данных, на которую опирается вывод: первая цитата, которая нашлась
+        item["key_quote"] = next((c["quote"] for c in claims if c.get("verified") and c.get("quote")), "")
+        item["verdict"] = item["feedback"][-1]["verdict"] if item["feedback"] else None
+        item["title"] = _title(item["alert_name"], item["alert"].get("annotations") or {})
+        item["severity"] = _severity(item["alert"]["labels"])
         # Прошлые случаи читаются при каждом открытии: оценки дежурных к ним могли появиться позже.
         now = datetime.now(UTC)
         total, cases = store.history(item["fingerprint"], investigation_id, now - timedelta(days=HISTORY_DAYS), 5)
@@ -163,6 +550,7 @@ def mount_ui(app: FastAPI, deps: Deps) -> None:
             "investigation.html",
             nav="feed",
             item=item,
+            trail=_trail(item),
             past_total=total,
             past=cases,
             past_days=HISTORY_DAYS,
@@ -184,4 +572,5 @@ def mount_ui(app: FastAPI, deps: Deps) -> None:
     async def system_map(request: Request) -> Response:
         if not signed_in(request):
             return to("/login")
-        return page("map.html", nav="map", system=store.latest_map())
+        system = links.current_map(store)
+        return page("map.html", nav="map", system=system.to_json() if system else None)

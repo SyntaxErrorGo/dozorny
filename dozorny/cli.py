@@ -10,6 +10,7 @@ from importlib import metadata
 from pathlib import Path
 
 from . import config, evals, wiring
+from .core import links
 from .core.pipeline import reason
 from .core.worker import Worker
 
@@ -45,6 +46,11 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "check-config":
         w = deps.worker
+        if deps.origin == "empty":
+            print(
+                "Конфига нет, адреса не заданы. Сервис запустится и будет ждать адрес Prometheus на экране подключения."
+            )
+            return 0
         print(
             f"Конфиг в порядке. Источники: {[c.name for c in w.collectors]}, "
             f"каналы: {[n.name for n in w.notifiers]}, плейбуки: {[p.name for p in w.playbooks]}, "
@@ -57,10 +63,15 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "discover":
         system_map = asyncio.run(deps.refresh_map())
         if system_map is None:
-            print("Ошибка: осмотр не настроен. Нужны discovery.namespaces и источник kubernetes", file=sys.stderr)
+            print(
+                "Ошибка: осмотр не настроен. Нужны discovery.namespaces и источник kubernetes "
+                "или discovery.auto и источник prometheus",
+                file=sys.stderr,
+            )
             return 2
+        system_map = links.apply(system_map, deps.worker.store.links())
         for namespace in system_map.namespaces:
-            print(system_map.describe(namespace) or f"В namespace {namespace} ничего не найдено")
+            print(system_map.describe(namespace) or f"В namespace {namespace or '(без namespace)'} ничего не найдено")
         for note in system_map.notes:
             print("Внимание:", note)
         return 0

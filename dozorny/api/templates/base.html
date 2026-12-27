@@ -4,17 +4,19 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
+<meta name="theme-color" content="#000000">
 <title>{% block title %}dozorny{% endblock %}</title>
-<link rel="stylesheet" href="/static/ui.css">
+<link rel="stylesheet" href="/static/ui.css?v={{ assets }}">
 </head>
 <body>
 <div class="page">
   {% if nav %}
   <header class="top">
-    <a class="mark" href="/">◉ <span>dozorny</span></a>
+    <a class="mark" href="/"><svg class="logo" viewBox="0 0 24 14" width="24" height="14" aria-hidden="true"><path d="M1 7C5 1.4 19 1.4 23 7C19 12.6 5 12.6 1 7Z"></path><ellipse cx="12" cy="7" rx="1.7" ry="4.3"></ellipse></svg> dozorny</a>
     <nav aria-label="Разделы">
       <a href="/" {% if nav == "feed" %}aria-current="page"{% endif %}>Расследования</a>
       <a href="/map" {% if nav == "map" %}aria-current="page"{% endif %}>Карта системы</a>
+      <a href="/setup" {% if nav == "setup" %}aria-current="page"{% endif %}>Подключение</a>
     </nav>
     {% if auth %}
     <form method="post" action="/logout"><button class="quiet" type="submit">Выйти</button></form>
@@ -23,6 +25,7 @@
   {% endif %}
   {% block body %}{% endblock %}
 </div>
-<script src="/static/ui.js"></script>
+<script src="/static/ui.js?v={{ assets }}"></script>
+{% block scripts %}{% endblock %}
 </body>
 </html>

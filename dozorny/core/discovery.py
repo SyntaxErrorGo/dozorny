@@ -12,8 +12,11 @@ from .sysmap import SystemMap
 log = logging.getLogger("dozorny.discovery")
 
 
-async def discover(discoverers: Sequence[Discoverer], namespaces: Sequence[str], now: datetime) -> SystemMap:
-    system_map = SystemMap(discovered_at=now, namespaces=list(namespaces))
+async def discover(
+    discoverers: Sequence[Discoverer], namespaces: Sequence[str], now: datetime, auto: bool = False
+) -> SystemMap:
+    """auto: namespace не заданы, источники сами решают, что считать сервисами."""
+    system_map = SystemMap(discovered_at=now, namespaces=list(namespaces), auto=auto and not namespaces)
     for d in discoverers:
         try:
             await d.discover(system_map)

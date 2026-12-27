@@ -22,6 +22,18 @@ class Alert:
         """Подставляет метки алерта: $job, $instance и так далее. Неизвестные оставляет как есть."""
         return Template(template).safe_substitute(self.labels)
 
+    def subject_values(self) -> list[str]:
+        """Имена того, о ком алерт, от точного к общему: под, сервис, job, хост. По ним ищутся его логи."""
+        found: list[str] = []
+        for key in ("pod", "container", "deployment", "statefulset", "daemonset", "service", "app", "job", "host"):
+            value = self.labels.get(key, "")
+            if value and value not in found:
+                found.append(value)
+        instance = self.labels.get("instance", "").split(":")[0]  # у instance часто дописан порт
+        if instance and instance not in found:
+            found.append(instance)
+        return found
+
     def missing_labels(self, template: str) -> list[str]:
         """Каких меток, упомянутых в шаблоне, у алерта нет.
 
@@ -133,3 +145,6 @@ class Outcome:
     completion_tokens: int = 0
     llm_seconds: float = 0.0
     checks: list[Check] = field(default_factory=list)  # проверки, попавшие в отчёт, уже с подставленными метками
+    # Что ушло в модель и что она ответила, оба текста после маскирования. Без них не понять, почему вывод такой.
+    prompt: str = ""
+    answer: str = ""

@@ -113,3 +113,24 @@ notify:
   telegram:
     token_env: TELEGRAM_TOKEN
     chat_id_env: TELEGRAM_CHAT_ID
+
+
+# --- Чтобы настраивать меньше ---
+# Всё ниже выключено. Каждая строка включается отдельно, подробности в README, раздел «Запуск по одному адресу».
+#
+# Забирать алерты у Prometheus самому, без вебхука в Alertmanager:
+# intake:
+#   poll:
+#     - {type: prometheus, url: "http://localhost:9090", interval_s: 30}
+#
+# Строить карту сервисов по тому, что опрашивает Prometheus, без Kubernetes:
+# discovery:
+#   auto: true
+#
+# Источник prometheus без раздела queries подбирает запросы сам, по правилу сработавшего алерта.
+#
+# Логи из Loki. Без query dozorny сам находит поток сервиса по меткам:
+# sources:
+#   - type: loki
+#     url: http://localhost:3100
+#     query: '{namespace="$namespace", pod="$pod"}'

@@ -1,180 +1,268 @@
-/* Интерфейс dozorny. Всё лежит внутри сервиса: в закрытом контуре страница не должна ходить в интернет. */
+/* Интерфейс dozorny. Рабочие страницы спокойные: тёмный фон, обычный читаемый шрифт, слова вместо знаков.
+   Красный здесь только знак в шапке и тревога. Моноширинный шрифт только там, где он по делу: логи, цитаты, команды.
+   Всё лежит внутри сервиса: в закрытом контуре страница не должна ходить в интернет, даже за шрифтом. */
 
 :root {
-  --bg: #050303;
-  --panel: #110b0a;
-  --line: #2b1c19;
-  --line-strong: #4a2e29;
-  --text: #ece2dc;
-  --muted: #a39088;
-  --alarm: #ff3b2b;        /* тревога и то, что не подтвердилось */
-  --found: #9bd28a;        /* цитата найдена в данных */
-  --caution: #f0b24a;      /* средняя уверенность, частично */
+  --bg: #0c0c0d;
+  --card: #161617;
+  --card-hover: #1b1b1d;
+  --inset: #101011;      /* подложка под логи и команды */
+  --line: #2a2a2c;
+  --text: #f3f1ee;
+  --soft: #a9a6a1;
+  --dim: #85827d;
+  --red: #ff2a1a;
+  --ok: #9be0a8;      --ok-bg: #17331f;
+  --warn: #f0c46a;    --warn-bg: #3a2c0f;
+  --bad: #ff9a8f;     --bad-bg: #3d1512;
+  --idle: #b9b6b0;    --idle-bg: #262628;
+  --sans: system-ui, -apple-system, "Segoe UI", Inter, Roboto, "Noto Sans", sans-serif;
   --mono: "JetBrains Mono", "JetBrainsMono Nerd Font", ui-monospace, "DejaVu Sans Mono", Menlo, Consolas, monospace;
-  --prose: system-ui, -apple-system, "Segoe UI", "Noto Sans", Roboto, sans-serif;
 }
 
 *, *::before, *::after { box-sizing: border-box; }
-
 html { background: var(--bg); color-scheme: dark; }
-
-body {
-  margin: 0;
-  background: var(--bg);
-  color: var(--text);
-  font: 15px/1.55 var(--prose);
-  -webkit-font-smoothing: antialiased;
-}
-
+body { margin: 0; background: var(--bg); color: var(--text); font: 400 15px/1.55 var(--sans); -webkit-font-smoothing: antialiased; }
 a { color: inherit; }
-a:focus-visible, button:focus-visible, input:focus-visible, summary:focus-visible {
-  outline: 2px solid var(--alarm);
-  outline-offset: 2px;
-}
-::selection { background: var(--alarm); color: #000; }
+a:focus-visible, button:focus-visible, input:focus-visible, summary:focus-visible { outline: 2px solid var(--red); outline-offset: 3px; }
+::selection { background: var(--red); color: #000; }
 
-.page { max-width: 1040px; margin: 0 auto; padding: 0 24px 80px; }
+.page { max-width: 960px; margin: 0 auto; padding: 0 24px 80px; }
+h1 { font: 600 26px/1.2 var(--sans); letter-spacing: -.01em; margin: 0; }
+h2 { font: 600 16px/1.3 var(--sans); margin: 0 0 12px; }
+p { margin: 0 0 10px; }
+.dim, .muted { color: var(--dim); }
+.code, .mono { font-family: var(--mono); font-size: .92em; color: var(--text); }
+.hint { color: var(--soft); font-size: 14px; max-width: 70ch; }
+.error { color: var(--bad); background: var(--bad-bg); display: inline-block; padding: 6px 12px; border-radius: 8px; font-size: 14px; }
+
+button {
+  font: 500 14px/1 var(--sans); color: var(--text); background: transparent;
+  border: 1px solid var(--line); border-radius: 8px; padding: 9px 14px; cursor: pointer;
+}
+button:hover { border-color: var(--dim); background: var(--card); }
+button.quiet { border-color: transparent; color: var(--soft); padding: 4px 0; background: none; }
+button.quiet:hover { color: var(--text); border-color: transparent; background: none; }
+input[type="text"], input[type="password"] {
+  font: 400 14px/1 var(--sans); color: var(--text); background: var(--inset);
+  border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; min-width: 0;
+}
+input::placeholder { color: var(--dim); }
+input:focus { border-color: var(--dim); }
 
 /* --- шапка --- */
-.top {
-  display: flex; align-items: baseline; gap: 28px;
-  padding: 22px 0 18px; border-bottom: 1px solid var(--line);
-}
-.mark { font: 700 18px/1 var(--mono); color: var(--alarm); text-decoration: none; letter-spacing: -0.02em; }
-.mark span { color: var(--text); }
-.top nav { display: flex; gap: 22px; font: 400 13px/1 var(--mono); }
-.top nav a { color: var(--muted); text-decoration: none; padding-bottom: 4px; border-bottom: 1px solid transparent; }
+.top { display: flex; align-items: center; gap: 28px; padding: 18px 0; border-bottom: 1px solid var(--line); font-size: 14px; }
+.mark { display: inline-flex; align-items: center; gap: 9px; font-weight: 600; font-size: 16px; text-decoration: none; }
+/* знак: тот же глаз со зрачком-щелью, что на странице входа, только одной линией */
+.logo { color: var(--red); flex: none; }
+.logo path { fill: none; stroke: currentColor; stroke-width: 1.7; }
+.logo ellipse { fill: currentColor; }
+.top nav { display: flex; gap: 22px; }
+.top nav a { color: var(--soft); text-decoration: none; padding: 4px 0; border-bottom: 2px solid transparent; }
 .top nav a:hover { color: var(--text); }
-.top nav a[aria-current="page"] { color: var(--text); border-bottom-color: var(--alarm); }
+.top nav a[aria-current="page"] { color: var(--text); border-bottom-color: var(--red); }
 .top form { margin-left: auto; }
 
-h1 { font: 700 26px/1.2 var(--mono); letter-spacing: -0.02em; margin: 34px 0 6px; }
-h2 { font: 700 14px/1.3 var(--mono); margin: 40px 0 14px; color: var(--muted); }
-p { margin: 0 0 12px; }
-.lead { color: var(--muted); max-width: 68ch; margin-bottom: 26px; }
-.mono { font-family: var(--mono); }
-.muted { color: var(--muted); }
+/* --- плашка итога: цвет и слова говорят одно и то же --- */
+.badge { display: inline-block; font-size: 13px; font-weight: 500; line-height: 1; padding: 5px 11px; border-radius: 999px; white-space: nowrap; }
+.badges { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; }
+/* важность алерта: чем важнее, тем заметнее. Критичный единственный залит красным целиком */
+.s-0 { color: #fff; background: #c8160a; }
+.s-1 { color: var(--bad); background: var(--bad-bg); }
+.s-2 { color: var(--warn); background: var(--warn-bg); }
+.s-3 { color: var(--idle); background: var(--idle-bg); }
+.sort { margin: 0 0 12px; font-size: 14px; color: var(--dim); }
+.sort a { color: var(--soft); margin-left: 8px; text-decoration: none; border-bottom: 1px dashed var(--dim); }
+.sort a[aria-current="true"] { color: var(--text); border-bottom: 2px solid var(--red); }
+.b-sure { color: var(--ok); background: var(--ok-bg); }
+.b-doubt { color: var(--warn); background: var(--warn-bg); }
+.b-bad { color: var(--bad); background: var(--bad-bg); }
+.b-none { color: var(--idle); background: var(--idle-bg); }
+.b-busy { color: var(--text); background: var(--idle-bg); }
+.b-busy::after { content: "…"; }
 
-button, .button {
-  font: 400 13px/1 var(--mono); color: var(--text); background: transparent;
-  border: 1px solid var(--line-strong); padding: 9px 14px; cursor: pointer; text-decoration: none;
-}
-button:hover, .button:hover { border-color: var(--text); }
-button.quiet { border-color: transparent; color: var(--muted); padding: 4px 0; }
-button.quiet:hover { color: var(--text); border-color: transparent; }
-input[type="text"], input[type="password"] {
-  font: 400 14px/1 var(--mono); color: var(--text); background: var(--panel);
-  border: 1px solid var(--line-strong); padding: 10px 12px; min-width: 0;
-}
+/* --- лента --- */
+.intro { padding: 32px 0 22px; }
+.now { margin: 6px 0 0; color: var(--soft); font-size: 14px; }
+.now[data-mood="busy"] { color: var(--warn); }
+.count { display: flex; flex-wrap: wrap; gap: 14px 40px; margin: 22px 0 0; }
+.count dt { font-size: 13px; color: var(--dim); }
+.count dd { margin: 2px 0 0; font-size: 22px; font-weight: 600; }
+.search { display: flex; gap: 8px; align-items: center; margin: 0 0 12px; }
+.search input { flex: 1; max-width: 460px; }
+.search a { font-size: 14px; color: var(--soft); }
+.filters { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 16px; font-size: 14px; }
+.filters a { color: var(--soft); text-decoration: none; padding: 6px 12px; border: 1px solid var(--line); border-radius: 999px; }
+.filters a:hover { color: var(--text); border-color: var(--dim); }
+.filters a[aria-current="true"] { color: var(--bg); background: var(--text); border-color: var(--text); }
+.filters a span { opacity: .65; margin-left: 2px; }
 
-/* --- лента расследований --- */
-.feed { border-top: 1px solid var(--line); }
-.row {
-  display: grid; grid-template-columns: 118px minmax(0, 1fr) 176px;
-  gap: 4px 22px; padding: 16px 10px; border-bottom: 1px solid var(--line);
-  text-decoration: none; align-items: start;
+.feed { display: grid; gap: 10px; }
+.card {
+  display: block; padding: 16px 18px; background: var(--card); border: 1px solid var(--line);
+  border-radius: 12px; text-decoration: none; color: var(--text);
 }
-.row:hover { background: var(--panel); }
-.row time { font: 400 12px/1.6 var(--mono); color: var(--muted); }
-.row .what { font: 700 14px/1.4 var(--mono); }
-.row .what em { font-style: normal; font-weight: 400; color: var(--muted); }
-.row .cause { color: var(--text); margin-top: 3px; max-width: 70ch; }
-.row .cause.none { color: var(--muted); }
-.row .side { font: 400 12px/1.7 var(--mono); text-align: right; color: var(--muted); white-space: nowrap; }
-.tally .ok { color: var(--found); }
-.tally .bad { color: var(--alarm); }
-.conf-high { color: var(--found); }
-.conf-medium { color: var(--caution); }
-.conf-low { color: var(--muted); }
-.verdict-correct { color: var(--found); }
-.verdict-partial { color: var(--caution); }
-.verdict-wrong { color: var(--alarm); }
-.empty { padding: 48px 10px; color: var(--muted); max-width: 60ch; }
+.card:hover { background: var(--card-hover); border-color: #3a3a3d; }
+.card > span { display: block; }
+.card .head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.card time { font-size: 13px; color: var(--dim); white-space: nowrap; }
+.card .cause { margin-top: 10px; font-size: 18px; font-weight: 600; line-height: 1.35; max-width: 62ch; }
+.card .what { margin-top: 6px; font-size: 14px; color: var(--soft); }
+.card .head + .what { margin-top: 10px; font-size: 16px; color: var(--text); font-weight: 500; }
+.card .what em { font-style: normal; color: var(--dim); }
+.card .joined { margin-top: 2px; font-size: 14px; color: var(--dim); }
+.card .facts { display: flex; flex-wrap: wrap; gap: 2px 20px; margin-top: 12px; font-size: 13px; color: var(--dim); }
+.verdict-correct { color: var(--ok); }
+.verdict-partial { color: var(--warn); }
+.verdict-wrong { color: var(--bad); }
+.empty { padding: 40px 0; color: var(--soft); max-width: 60ch; }
+.gone { margin: 26px 0 0; color: var(--bad); }
 
 /* --- страница расследования --- */
-.crumbs { font: 400 12px/1 var(--mono); color: var(--muted); margin-top: 26px; }
-.crumbs a { text-decoration: none; }
-.crumbs a:hover { color: var(--text); }
-.labels { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0 6px; }
-.labels span { font: 400 12px/1 var(--mono); color: var(--muted); border: 1px solid var(--line); padding: 5px 8px; }
-.when { font: 400 12px/1.6 var(--mono); color: var(--muted); }
+.crumbs { display: flex; align-items: center; gap: 16px; font-size: 13px; color: var(--dim); margin: 20px 0 18px; }
+.crumbs .back { color: var(--text); text-decoration: none; font-size: 14px; padding: 7px 12px; border: 1px solid var(--line); border-radius: 8px; }
+.crumbs .back:hover { border-color: var(--dim); background: var(--card); }
+.alert h1 { font-size: 20px; font-weight: 600; }
+.alert .when { margin: 6px 0 0; font-size: 14px; color: var(--soft); }
+.alert .labels { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 0; }
+.alert .labels button { font: 400 12px/1.4 var(--mono); color: var(--soft); border: 1px solid var(--line); border-radius: 6px; padding: 3px 8px; }
+.alert .labels button:hover { color: var(--text); }
+.alert .note { margin: 10px 0 0; font-size: 14px; color: var(--soft); max-width: 80ch; }
 
-.cause-block { margin: 34px 0 8px; max-width: 72ch; }
-.cause-block .said { font-size: 22px; line-height: 1.42; margin: 0; }
-.cause-block .conf { margin-top: 14px; color: var(--muted); }
-.notice { border: 1px solid var(--line-strong); padding: 16px 18px; margin: 30px 0; max-width: 72ch; }
-.notice strong { color: var(--alarm); font-weight: 400; font-family: var(--mono); }
-
-/* Доказательства: слева на полях отметка проверки. Это главное, что отличает dozorny. */
-.proof { list-style: none; margin: 0; padding: 0; }
-.proof li {
-  display: grid; grid-template-columns: 34px minmax(0, 1fr);
-  padding: 14px 0; border-top: 1px solid var(--line);
+.verdict { margin: 22px 0 0; padding: 20px 22px; background: var(--card); border: 1px solid var(--line); border-radius: 14px; }
+.verdict .said { margin: 14px 0 0; font-size: 24px; font-weight: 600; line-height: 1.3; max-width: 34em; }
+.verdict .said a { color: var(--text); }
+.verdict .seen {
+  margin: 12px 0 0; padding: 10px 12px; background: var(--inset); border-radius: 8px;
+  font: 400 13px/1.5 var(--mono); color: var(--soft); overflow-wrap: anywhere;
 }
-.proof li:last-child { border-bottom: 1px solid var(--line); }
-.proof .stamp { font: 700 18px/1.3 var(--mono); }
-.proof .yes .stamp { color: var(--found); }
-.proof .no .stamp { color: var(--alarm); }
-.proof .claim { margin: 0; }
-.proof blockquote {
-  margin: 8px 0 0; padding: 9px 12px; background: var(--panel);
-  font: 400 13px/1.55 var(--mono); overflow-wrap: anywhere; color: var(--text);
-}
-.proof .no blockquote { color: var(--muted); text-decoration: line-through; text-decoration-color: var(--alarm); }
-.proof .why { font: 400 12px/1.5 var(--mono); margin: 7px 0 0; }
-.proof .yes .why { color: var(--muted); }
-.proof .no .why { color: var(--alarm); }
+.verdict .hint { margin: 12px 0 0; }
+.meters { display: flex; flex-wrap: wrap; gap: 12px 40px; margin: 18px 0 0; }
+.meters dt { font-size: 13px; color: var(--dim); }
+.meters dd { margin: 2px 0 0; font-size: 15px; font-weight: 500; }
+.conf-high { color: var(--ok); }
+.conf-medium { color: var(--warn); }
+.conf-low { color: var(--soft); }
+.rate { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 20px 0 0; padding-top: 18px; border-top: 1px solid var(--line); }
+.rate .ask { font-size: 14px; color: var(--soft); margin-right: 6px; }
+.rate input[type="text"] { flex: 1 1 220px; }
+.rated { list-style: none; margin: 12px 0 0; padding: 0; font-size: 14px; }
 
-.checks { margin: 0; padding: 0; list-style: none; counter-reset: check; }
-.checks li { padding: 14px 0; border-top: 1px solid var(--line); counter-increment: check; }
-.checks li:last-child { border-bottom: 1px solid var(--line); }
-.checks .title { display: flex; gap: 12px; align-items: baseline; }
-.checks .title::before { content: counter(check) "."; font-family: var(--mono); color: var(--muted); }
-.checks .title span { flex: 1; }
-.checks pre { margin: 9px 0 0 24px; }
-pre {
-  font: 400 13px/1.55 var(--mono); background: var(--panel); padding: 10px 12px; margin: 0;
-  white-space: pre-wrap; overflow-wrap: anywhere;
-}
+/* вкладки: без скрипта разделы просто идут друг за другом */
+.tabs { display: flex; flex-wrap: wrap; gap: 0 24px; margin: 28px 0 0; border-bottom: 1px solid var(--line); font-size: 14px; }
+.tabs a { color: var(--soft); text-decoration: none; padding: 10px 0; margin-bottom: -1px; border-bottom: 2px solid transparent; }
+.tabs a:hover { color: var(--text); }
+.tabs a[aria-current="true"] { color: var(--text); border-bottom-color: var(--red); }
+.tabs a span { color: var(--dim); }
+.tabs a b { color: var(--bad); background: var(--bad-bg); font-weight: 600; padding: 0 6px; border-radius: 999px; }
+.panel { padding-top: 22px; }
+.tabbed .panel[hidden] { display: none; }
+.tabbed .panel > h2 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 
-details { border-top: 1px solid var(--line); }
-details:last-of-type { border-bottom: 1px solid var(--line); }
-summary { cursor: pointer; padding: 13px 0; font: 400 13px/1.4 var(--mono); }
-summary em { font-style: normal; color: var(--muted); }
-summary .down { color: var(--alarm); }
+.proof { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.proof li { padding: 14px 16px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; }
+.proof .stamp { display: inline-block; font-size: 12px; font-weight: 500; padding: 3px 9px; border-radius: 999px; color: var(--ok); background: var(--ok-bg); }
+.proof .no .stamp { color: var(--bad); background: var(--bad-bg); }
+.proof .claim { margin: 8px 0 0; font-weight: 500; }
+.proof blockquote { margin: 8px 0 0; padding: 9px 12px; background: var(--inset); border-radius: 8px; font: 400 13px/1.5 var(--mono); overflow-wrap: anywhere; }
+.proof .no blockquote { color: var(--dim); text-decoration: line-through; text-decoration-color: var(--bad); }
+.proof .why { font-size: 13px; margin: 8px 0 0; color: var(--dim); }
+.proof .no .why { color: var(--bad); }
+
+.checks { margin: 0; padding: 0; list-style: none; display: grid; gap: 10px; }
+.checks li { padding: 14px 16px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; }
+.checks .title { display: flex; gap: 12px; align-items: center; }
+.checks .title span { flex: 1; font-weight: 500; }
+.checks .title button { padding: 6px 10px; font-size: 13px; }
+.checks pre { margin: 10px 0 0; }
+pre { font: 400 13px/1.55 var(--mono); background: var(--inset); color: var(--text); padding: 10px 12px; margin: 0; border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.timebar svg { display: block; width: 100%; height: 8px; border-radius: 4px; background: var(--card); }
+.timebar p { display: flex; flex-wrap: wrap; gap: 4px 22px; margin: 10px 0 0; font-size: 13px; color: var(--soft); }
+.timebar p span::before { content: "■ "; }
+.t-wait { fill: #4a4a4e; }         .k-wait::before { color: #4a4a4e; }
+.t-collect { fill: var(--ok); }    .k-collect::before { color: var(--ok); }
+.t-model { fill: var(--warn); }    .k-model::before { color: var(--warn); }
+.trail { list-style: none; margin: 16px 0 0; padding: 0; }
+.trail li { display: grid; grid-template-columns: 210px minmax(0, 1fr) 110px; gap: 4px 18px; padding: 12px 0; border-top: 1px solid var(--line); align-items: baseline; }
+.trail li:last-child { border-bottom: 1px solid var(--line); }
+.trail .name { font-weight: 500; }
+.trail .text { font-size: 14px; color: var(--soft); }
+.trail .took { font-size: 13px; color: var(--dim); text-align: right; white-space: nowrap; }
+.trail .bad .name, .trail .bad > .text { color: var(--bad); }
+.trail .skip .name, .trail .skip .text { color: var(--dim); }
+.trail .sources { display: block; margin-top: 4px; font-size: 13px; }
+.trail .sources span { display: block; color: var(--soft); }
+.trail .sources .ok::before { content: "Ответил: "; color: var(--ok); }
+.trail .sources .bad { color: var(--bad); }
+.trail .sources .bad::before { content: "Сбой: "; }
+
+details { border: 1px solid var(--line); border-radius: 12px; background: var(--card); margin-bottom: 10px; padding: 0 16px; }
+summary { cursor: pointer; padding: 13px 0; font-weight: 500; }
+summary em { font-style: normal; font-weight: 400; color: var(--dim); margin-left: 6px; }
+summary .down { color: var(--bad); background: var(--bad-bg); padding: 2px 8px; border-radius: 999px; font-size: 12px; margin-left: 6px; }
 details pre { margin-bottom: 16px; }
-
-.rate { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
-.rate input[type="text"] { flex: 1 1 240px; }
-.rate button[value="correct"]:hover { border-color: var(--found); color: var(--found); }
-.rate button[value="partial"]:hover { border-color: var(--caution); color: var(--caution); }
-.rate button[value="wrong"]:hover { border-color: var(--alarm); color: var(--alarm); }
-.history { list-style: none; padding: 0; margin: 0 0 16px; font: 400 13px/1.6 var(--mono); }
-.meta { margin-top: 46px; font: 400 12px/1.7 var(--mono); color: var(--muted); }
+.history { list-style: none; padding: 0; margin: 0; font-size: 14px; }
+.history li { padding: 11px 0; border-top: 1px solid var(--line); }
+.meta { margin-top: 30px; font-size: 13px; color: var(--dim); max-width: 80ch; }
 
 /* --- карта системы --- */
+.lead { color: var(--soft); max-width: 70ch; margin: 10px 0 22px; }
+main > h1:first-child { margin-top: 32px; }
+main > h2 { margin-top: 30px; }
 .map { width: 100%; border-collapse: collapse; font-size: 14px; }
-.map th { font: 400 12px/1.4 var(--mono); color: var(--muted); text-align: left; padding: 10px 14px 10px 0; border-bottom: 1px solid var(--line-strong); }
-.map td { padding: 13px 14px 13px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
-.map td:first-child { font: 700 14px/1.4 var(--mono); white-space: nowrap; }
-.map .arrow { color: var(--alarm); font-family: var(--mono); }
-.map .blind { color: var(--caution); }
+.map th { font-weight: 400; font-size: 13px; color: var(--dim); text-align: left; padding: 8px 14px 8px 0; border-bottom: 1px solid var(--line); }
+.map td { padding: 12px 14px 12px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+.map td:first-child { font-weight: 600; white-space: nowrap; }
+.map .arrow { color: var(--dim); }
+.map small { color: var(--dim); font-size: 12px; border-bottom: 1px dotted var(--dim); cursor: help; }
+.map .blind { color: var(--warn); }
 .alerts { display: flex; flex-wrap: wrap; gap: 6px; }
-.alerts span { font: 400 12px/1 var(--mono); border: 1px solid var(--line); padding: 6px 9px; }
+.alerts span { font-size: 13px; border: 1px solid var(--line); border-radius: 6px; padding: 4px 9px; color: var(--soft); }
 
-/* --- вход --- */
-.login { max-width: 380px; margin: 16vh auto 0; }
-.login form { display: flex; gap: 10px; margin-top: 18px; }
-.login input { flex: 1; }
-.error { color: var(--alarm); font: 400 13px/1.5 var(--mono); margin-top: 12px; }
+/* --- подключение --- */
+.setup { max-width: 640px; }
+.setup form { display: grid; gap: 18px; margin-top: 24px; }
+.setup label { display: grid; gap: 6px; font-size: 14px; font-weight: 500; }
+.setup small { font-size: 13px; font-weight: 400; color: var(--dim); }
+.setup input { width: 100%; font-family: var(--mono); font-size: 13px; }
+.setup .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+button.primary { justify-self: start; color: var(--bg); background: var(--text); border-color: var(--text); font-weight: 600; padding: 11px 18px; }
+button.primary:hover { background: #fff; border-color: #fff; color: var(--bg); }
+.probes { list-style: none; margin: 18px 0 0; padding: 0; display: grid; gap: 8px; font-size: 14px; }
+.probes li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.probes span:last-child { color: var(--soft); }
+.done { color: var(--ok); background: var(--ok-bg); display: inline-block; padding: 8px 14px; border-radius: 8px; font-size: 14px; margin-top: 8px; }
+.done a { color: var(--text); }
+
+/* --- вход: первый экран лендинга, только вместо слогана форма. Здесь красного много намеренно --- */
+.hero { position: fixed; inset: 0; overflow: hidden; isolation: isolate; background: #000; font-family: var(--mono); }
+.hero canvas { position: absolute; top: 0; left: 0; display: block; pointer-events: none; }
+#glow { z-index: 0; filter: blur(22px) saturate(1.25); opacity: .5; }
+#eye { z-index: 1; }
+.hero .copy {
+  position: absolute; z-index: 3; left: 50%; bottom: clamp(28px, 7vh, 72px);
+  width: min(100% - 40px, 400px); transform: translateX(-50%); text-align: center;
+}
+.hero h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.hero form { display: flex; gap: 8px; }
+.hero input[type="password"] {
+  flex: 1; font: 400 15px/1 var(--mono); color: #fff; background: rgba(0, 0, 0, .72);
+  border: 1px solid #5a1a13; border-radius: 0; padding: 12px 14px;
+}
+.hero input[type="password"]:focus { border-color: var(--red); }
+.hero button { font: 700 14px/1 var(--mono); color: #000; background: var(--red); border-color: var(--red); border-radius: 0; padding: 12px 18px; }
+.hero button:hover { background: #ff4d3d; border-color: #ff4d3d; }
+.hero .error { margin: 12px 0 0; border-radius: 0; color: #000; background: var(--red); }
 
 @media (max-width: 720px) {
-  .page { padding: 0 16px 60px; }
-  .top { flex-wrap: wrap; gap: 14px 20px; }
-  h1 { font-size: 21px; }
-  .row { grid-template-columns: 1fr; gap: 4px; padding: 14px 4px; }
-  .row .side { text-align: left; }
-  .cause-block .said { font-size: 18px; }
-  .checks pre { margin-left: 0; }
+  .page { padding: 0 14px 56px; }
+  .top { flex-wrap: wrap; gap: 10px 18px; }
+  h1 { font-size: 22px; }
+  .card .cause { font-size: 17px; }
+  .verdict { padding: 16px; }
+  .verdict .said { font-size: 20px; }
+  .trail li { grid-template-columns: 1fr; }
+  .trail .took { text-align: left; }
   .map th:nth-child(n+4), .map td:nth-child(n+4) { display: none; }
 }

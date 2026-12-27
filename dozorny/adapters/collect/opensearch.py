@@ -24,6 +24,8 @@ class OpenSearchConfig(BaseModel):
     message_field: str | list[str] = "message"
     title: str = "Логи за окно, свёрнутые в шаблоны (время в UTC)"
     level_field: str = "level"
+    # Отбор строк запросом Lucene с метками алерта, например 'kubernetes.pod_name:"$pod"'.
+    # auto: строки, в которых встречается имя сервиса, пода или хоста из алерта.
     filter: str = "*"
     limit: int = Field(default=2000, gt=0, le=10000)
     top: int = Field(default=15, gt=0)
@@ -53,8 +55,13 @@ class OpenSearchCollector:
     async def collect(self, alert: Alert, start: datetime, end: datetime) -> list[Evidence]:
         cfg = self.cfg
         # Фильтр про под не подходит алерту про сервис и наоборот: такой источник молча пропускается.
-        if alert.missing_labels(cfg.filter):
+        if cfg.filter == "auto":
+            subjects = [s.replace("\\", " ").replace('"', " ") for s in alert.subject_values()]
+            query = " OR ".join(f'"{s}"' for s in subjects) or "*"
+        elif alert.missing_labels(cfg.filter):
             return []
+        else:
+            query = alert.render(cfg.filter)
         body = {
             "size": cfg.limit,
             "track_total_hits": True,
@@ -63,7 +70,7 @@ class OpenSearchCollector:
                 "bool": {
                     "filter": [
                         {"range": {cfg.time_field: {"gte": start.isoformat(), "lte": end.isoformat()}}},
-                        {"query_string": {"query": alert.render(cfg.filter)}},
+                        {"query_string": {"query": query}},
                     ]
                 }
             },
