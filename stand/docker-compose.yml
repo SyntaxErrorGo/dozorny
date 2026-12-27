@@ -96,12 +96,23 @@ services:
     mem_limit: 64m
     restart: "no"
 
+  # Прокладка перед сокетом Docker: пропускает только чтение списка контейнеров и их состояния.
+  # Сам сокет dozorny не получает: через него можно запустить на машине что угодно.
+  docker-proxy:
+    profiles: [auto]
+    image: tecnativa/docker-socket-proxy:0.3.0
+    environment: {CONTAINERS: 1, POST: 0}
+    volumes: ["/var/run/docker.sock:/var/run/docker.sock:ro"]
+    mem_limit: 64m
+    restart: "no"
+
   dozorny-auto:
     profiles: [auto]
     build: {context: .., target: runtime}
     environment:
       DOZORNY_PROMETHEUS_URL: http://prometheus:9090
       DOZORNY_LOKI_URL: http://loki:3100
+      DOZORNY_DOCKER_URL: http://docker-proxy:2375
       DOZORNY_LLM_BASE_URL: http://ollama:11434/v1
       DOZORNY_TOKEN: stand-only-token  # учебный секрет стенда. Без него dozorny придумал бы свой и написал в журнал
     volumes: ["data-auto:/app/data"]

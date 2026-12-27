@@ -64,6 +64,15 @@ async def opensearch(url: str) -> Probe:
     return Probe("OpenSearch", True, f"отвечает, индексов: {len(indices)}")
 
 
+async def docker(url: str) -> Probe:
+    try:
+        boxes = await _get(f"{url}/containers/json?all=1")
+        running = sum(1 for b in boxes if b.get("State") == "running")
+    except Exception as exc:
+        return _failed("Docker", exc)
+    return Probe("Docker", True, f"контейнеров: {len(boxes)}, из них работает {running}")
+
+
 async def model(base_url: str, name: str) -> Probe:
     try:
         known = [str(m.get("id")) for m in (await _get(f"{base_url}/models")).get("data") or []]

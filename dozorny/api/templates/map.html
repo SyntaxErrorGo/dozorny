@@ -11,7 +11,8 @@
   <p class="lead">dozorny осмотрел систему сам {{ system.discovered_at | stamp }} UTC. Это же описание он передаёт модели вместе с алертом.</p>
 
   {% for namespace in system.namespaces %}
-  <h2>{% if namespace %}namespace {{ namespace }}{% else %}Сервисы, которые опрашивает мониторинг{% endif %}</h2>
+  {% set kinds = system.components | selectattr("namespace", "equalto", namespace) | map(attribute="kind") | list %}
+  <h2>{% if not namespace %}{{ "Контейнеры Docker вне проектов" if "контейнер Docker" in kinds else "Сервисы, которые опрашивает мониторинг" }}{% elif "контейнер Docker" in kinds %}Проект Docker {{ namespace }}{% else %}namespace {{ namespace }}{% endif %}</h2>
   <table class="map">
     <thead><tr><th>Сервис</th><th>Вид</th><th>Реплик</th><th>Обращается к</th><th>Мониторинг</th><th>Лимит памяти</th></tr></thead>
     <tbody>
@@ -19,7 +20,7 @@
       <tr>
         <td>{{ c.name }}</td>
         <td>{{ c.kind }}</td>
-        <td class="mono">{{ c.replicas if c.replicas is not none else '' }}{% if c.down %} <span class="blind">не отвечает {{ c.down }}</span>{% endif %}</td>
+        <td class="mono">{{ c.replicas if c.replicas is not none else '' }}{% if c.down %} <span class="blind">{{ "не работает" if c.kind == "контейнер Docker" else "не отвечает" }} {{ c.down }}</span>{% endif %}</td>
         <td>{% for dep in c.depends_on %}<span class="arrow">→</span> {{ dep }}{% if dep in c.learned %} <small title="{{ c.learned[dep] }}">замечено в логах</small>{% endif %}{% if not loop.last %}<br>{% endif %}{% else %}<span class="muted">не видно</span>{% endfor %}</td>
         <td>{% if c.metrics_jobs %}<span class="mono">{{ c.metrics_jobs | join(', ') }}</span>{% else %}<span class="blind">не опрашивается</span>{% endif %}</td>
         <td class="mono">{% for name, limit in c.memory_limits.items() %}{{ name }} {{ limit }}{% if not loop.last %}<br>{% endif %}{% endfor %}</td>

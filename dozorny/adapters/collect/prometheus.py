@@ -20,6 +20,7 @@ SERVICE_GRAPHS = (
     ("traces_service_graph_request_total", "client", "server"),
     ("istio_requests_total", "source_workload", "destination_workload"),
 )
+JOB_KIND = "job в Prometheus"
 RULES_TTL_S = 300  # правила алертов меняются редко, а спрашивать их на каждый алерт незачем
 COMPARATORS = (">=", "<=", "==", "!=", ">", "<")
 
@@ -229,10 +230,17 @@ class PrometheusCollector:
             targets = (await client.get(f"{self.url}/api/v1/targets", params={"state": "active"})).json()
             rules = (await client.get(f"{self.url}/api/v1/rules", params={"type": "alert"})).json()
             calls = await self._calls(client)
+            seen = await self._containers(client) if system_map.auto else []
         active = targets["data"]["activeTargets"]
         groups = rules["data"]["groups"]
         if system_map.auto:
             self._map_from_targets(system_map, active, groups)
+            for namespace, name, kind, count in seen:
+                # сервис, который мониторинг сам не опрашивает, но о котором знают метрики кластера или машины
+                if system_map.component(namespace, name) is None and system_map.named(name) is None:
+                    system_map.components.append(Component(namespace, name, kind, replicas=count))
+                    if namespace not in system_map.namespaces:
+                        system_map.namespaces.append(namespace)
         for caller, callee in calls:
             for component in system_map.components:
                 if component.name == caller and callee != caller and callee not in component.depends_on:
@@ -278,6 +286,34 @@ class PrometheusCollector:
                 continue  # метрики нет или запрос не прошёл: связи из неё просто не будет
         return calls
 
+    async def _containers(self, client: httpx.AsyncClient) -> list[tuple[str, str, str, int]]:
+        """Сервисы из метрик кластера (kube-state-metrics) и машины (cAdvisor): где, имя, вид, сколько."""
+        asks = [
+            ("kube_deployment_spec_replicas", "Deployment, по метрикам"),
+            ("kube_statefulset_replicas", "StatefulSet, по метрикам"),
+            ('count by (name) (container_last_seen{name!="", pod=""})', "контейнер, по метрикам cAdvisor"),
+        ]
+        found: list[tuple[str, str, str, int]] = []
+        for query, kind in asks:
+            try:
+                r = await client.get(f"{self.url}/api/v1/query", params={"query": query})
+                r.raise_for_status()
+                for series in r.json()["data"]["result"]:
+                    metric = series["metric"]
+                    name = metric.get("deployment") or metric.get("statefulset") or metric.get("name")
+                    if name:
+                        found.append(
+                            (
+                                str(metric.get("namespace", NO_NAMESPACE)),
+                                str(name),
+                                kind,
+                                int(float(series["value"][1])),
+                            )
+                        )
+            except (httpx.HTTPError, KeyError, ValueError, IndexError):
+                continue  # таких метрик нет: это нормально
+        return found
+
     @staticmethod
     def _map_from_targets(system_map: SystemMap, active: list[dict[str, Any]], groups: list[dict[str, Any]]) -> None:
         """Карта без Kubernetes: сервисом считается каждый job, который опрашивает Prometheus."""
@@ -288,10 +324,17 @@ class PrometheusCollector:
             if not job:
                 continue
             ns = str(labels.get("namespace") or NO_NAMESPACE)
+            # Сервис уже нашли Kubernetes или Docker: не заводим второй такой же, а отмечаем, что мониторинг его видит.
+            same = system_map.named(str(job)) if "namespace" not in labels else system_map.component(ns, str(job))
+            if same is not None and same.kind != JOB_KIND:
+                where.setdefault(str(job), same.namespace)
+                if str(job) not in same.metrics_jobs:
+                    same.metrics_jobs.append(str(job))
+                continue
             where.setdefault(str(job), ns)
             component = system_map.component(ns, str(job))
             if component is None:
-                component = Component(ns, str(job), "job в Prometheus", replicas=0, metrics_jobs=[str(job)])
+                component = Component(ns, str(job), JOB_KIND, replicas=0, metrics_jobs=[str(job)])
                 system_map.components.append(component)
                 if ns not in system_map.namespaces:
                     system_map.namespaces.append(ns)

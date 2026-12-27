@@ -1,0 +1,11 @@
+title: База остановлена, dozorny видит контейнеры Docker
+story: >
+  Та же поломка, что в db-down. dozorny запущен без конфига, ему даны адреса Prometheus, Loki и Docker.
+  Кроме метрик и логов у него есть состояние контейнеров: сам сервис работает, а контейнер базы остановлен.
+  Плейбука в этом режиме нет.
+alert: ShopHighErrorRate
+expect:
+  cause_all:
+    - [баз, db, postgres]
+    - [подключ, недоступ, resolve, не найден, не отвеча, name or service, имя, имени, соедин, останов, не работает, упал]
+  evidence_any: ["failed to resolve host", "connection refused", "name or service not known", "НЕ РАБОТАЕТ", "остановлен"]

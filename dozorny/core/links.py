@@ -16,11 +16,16 @@ from .models import Alert, Evidence
 from .sysmap import SEEN_IN_LOGS, Component, SystemMap
 
 # Связь берём только из строки, где подключение не удалось: иначе в неё попадёт любой адрес из любого лога.
+# Эти же слова уходят в запрос к хранилищу логов, когда карта строится при подключении.
+FAILURE_WORDS = (
+    "refused", "timed out", "timeout", "unreachable", "reset by peer", "no route to host",
+    "could not connect", "failed to connect", "connection failed", "failed to resolve",
+    "not known", "no such host", "max retries exceeded", "ECONNREFUSED", "ETIMEDOUT",
+)  # fmt: skip
+FAILURES = "|".join(w.lower() for w in FAILURE_WORDS)
 _FAILED = re.compile(
-    r"refused|timed? ?out|timeout|unreachable|reset by peer|broken pipe|no route to host|"
-    r"(could|can)(not|'t| not) connect|failed to connect|connection (error|failed|closed)|connect error|"
-    r"failed to resolve|not known|no such host|could not translate|max retries exceeded|"
-    r"econnrefused|etimedout|ehostunreach|enotfound",
+    FAILURES + r"|broken pipe|(can|could)('t| not|not) connect|connection (error|closed)|connect error|"
+    r"could not translate|ehostunreach|enotfound",
     re.IGNORECASE,
 )
 _NAMED = [

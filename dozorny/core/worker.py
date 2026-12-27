@@ -17,7 +17,6 @@ from .incident import PastCase, group_key, history_lines, late_note
 from .models import Alert, Playbook
 from .pipeline import investigate
 from .policy import decide
-from .sysmap import NO_NAMESPACE
 
 log = logging.getLogger("dozorny")
 
@@ -102,7 +101,7 @@ class Worker:
         """Описание namespace алерта из последней карты системы. Пусто, если осмотра ещё не было."""
         system_map = links.current_map(self.store)
         # у алерта вне Kubernetes метки namespace нет: ему подходит группа сервисов без namespace, если она есть
-        return system_map.describe(alert.labels.get("namespace", NO_NAMESPACE)) if system_map else ""
+        return system_map.describe(system_map.home(alert.labels, alert.subject_values())) if system_map else ""
 
     def _history(self, alert: Alert, investigation_id: int) -> list[str]:
         """Что было по такому же алерту раньше. Берётся из базы, модель в этом не участвует."""

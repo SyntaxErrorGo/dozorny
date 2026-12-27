@@ -142,11 +142,14 @@ def _override_llm(data: dict[str, Any]) -> None:
 
 # Запуск без файла конфига: хватает адреса Prometheus, остальное dozorny подбирает сам.
 ENV_PROMETHEUS, ENV_LOKI, ENV_OPENSEARCH = "DOZORNY_PROMETHEUS_URL", "DOZORNY_LOKI_URL", "DOZORNY_OPENSEARCH_URL"
+ENV_DOCKER = "DOZORNY_DOCKER_URL"
+# По этому файлу видно, что dozorny запущен внутри кластера Kubernetes: тогда кластер подключается сам.
+IN_CLUSTER = Path("/var/run/secrets/kubernetes.io/serviceaccount/token")
 
 
 # Адреса, которые человек ввёл на экране подключения. Лежат рядом с базой и переживают перезапуск.
 SETUP_PATH = Path("data") / "setup.json"
-SETUP_FIELDS = ("prometheus", "loki", "opensearch", "llm_base_url", "llm_model")
+SETUP_FIELDS = ("prometheus", "loki", "opensearch", "docker", "llm_base_url", "llm_model")
 DEFAULT_LLM = {"base_url": "http://localhost:11434/v1", "model": "qwen2.5:3b"}
 
 
@@ -155,6 +158,7 @@ def from_addresses(given: dict[str, str]) -> dict[str, Any]:
     prometheus = given.get("prometheus", "").strip().rstrip("/")
     loki = given.get("loki", "").strip().rstrip("/")
     opensearch = given.get("opensearch", "").strip().rstrip("/")
+    docker = given.get("docker", "").strip().rstrip("/")
     sources: list[dict[str, Any]] = []
     intake: dict[str, Any] = {"generate_token": True}
     if prometheus:
@@ -172,6 +176,10 @@ def from_addresses(given: dict[str, str]) -> dict[str, Any]:
                 "filter": "auto",
             }
         )
+    if docker:
+        sources.append({"type": "docker", "url": docker})
+    if sources and IN_CLUSTER.is_file():
+        sources.append({"type": "kubernetes"})  # адрес и учётку он берёт из пода, в котором запущен
     llm = {
         "base_url": given.get("llm_base_url", "").strip().rstrip("/") or DEFAULT_LLM["base_url"],
         "model": given.get("llm_model", "").strip() or DEFAULT_LLM["model"],
@@ -185,6 +193,7 @@ def from_env() -> dict[str, Any] | None:
         "prometheus": os.environ.get(ENV_PROMETHEUS, ""),
         "loki": os.environ.get(ENV_LOKI, ""),
         "opensearch": os.environ.get(ENV_OPENSEARCH, ""),
+        "docker": os.environ.get(ENV_DOCKER, ""),
     }
     return from_addresses(given) if given["prometheus"].strip() else None
 

@@ -45,7 +45,7 @@ down:  ## остановить и удалить контейнеры стенд
 
 auto:  ## добавить к стенду Loki и второй dozorny без конфига, только с адресами: http://localhost:18082
 	@stand/guard.sh 700 "Loki и второй dozorny"
-	cd stand && docker compose --profile auto up -d --build loki fluent-bit-loki dozorny-auto
+	cd stand && docker compose --profile auto up -d --build loki fluent-bit-loki docker-proxy dozorny-auto
 	@stand/prune.sh
 
 zabbix:  ## добавить к запущенному стенду Zabbix и настроить его

@@ -6,6 +6,8 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from typing import Any
 
+DOCKER_KIND = "контейнер Docker"
+LOGS_ONLY = "пишет логи"  # вид сервиса, о котором известно только то, что он пишет логи
 SEEN_IN_LOGS = "замечен в логах"  # вид сервиса, о котором мониторинг не знает: его выдали чужие ошибки подключения
 NO_NAMESPACE = ""  # сервисы вне Kubernetes: у них нет namespace, на карте они идут одной группой
 
@@ -43,12 +45,32 @@ class SystemMap:
     alerts: list[AlertRule] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)  # что осмотреть не удалось
     auto: bool = False  # namespace не заданы, карта строится по тому, что знает мониторинг
+    # Связи, которые источники нашли при осмотре: (кто, к кому, порт, строка лога). Сохраняются отдельно от карты.
+    found_links: list[tuple[str, str, str, str]] = field(default_factory=list)
+
+    def named(self, name: str) -> Component | None:
+        """Сервис с таким именем, если он на карте один. Нужен, когда namespace неизвестен."""
+        found = [c for c in self.components if c.name == name]
+        return found[0] if len(found) == 1 else None
+
+    def home(self, labels: dict[str, str], subjects: list[str]) -> str:
+        """В какой группе карты живёт сервис, о котором алерт. У алерта вне Kubernetes метки namespace нет."""
+        if "namespace" in labels:
+            return labels["namespace"]
+        for name in subjects:
+            found = self.named(name)
+            if found is not None:
+                return found.namespace
+        job = labels.get("job")
+        owner = next((c for c in self.components if job and job in c.metrics_jobs), None)
+        return owner.namespace if owner else NO_NAMESPACE
 
     def component(self, namespace: str, name: str) -> Component | None:
         return next((c for c in self.components if c.namespace == namespace and c.name == name), None)
 
     def to_json(self) -> dict[str, Any]:
         data = asdict(self)
+        del data["found_links"]  # это не часть карты, а находки одного осмотра
         data["discovered_at"] = self.discovered_at.isoformat()
         return data
 
@@ -68,7 +90,13 @@ class SystemMap:
         parts = [c for c in self.components if c.namespace == namespace]
         if not parts:
             return ""
-        where = f"Namespace {namespace}" if namespace else "Сервисы, которые опрашивает мониторинг"
+        docker = any(c.kind == DOCKER_KIND for c in parts)
+        if not namespace:
+            where = "Контейнеры Docker вне проектов" if docker else "Сервисы, которые опрашивает мониторинг"
+        elif docker:
+            where = f"Проект Docker {namespace}"
+        else:
+            where = f"Namespace {namespace}"
         lines = [f"Карта системы, собрана автоматически {self.discovered_at:%Y-%m-%d %H:%M} UTC. {where}:"]
         for c in sorted(parts, key=lambda c: c.name):
             facts = [c.kind]
@@ -79,7 +107,9 @@ class SystemMap:
             if c.depends_on:
                 seen = [f"{d} (замечено в логах)" if d in c.learned else d for d in c.depends_on]
                 facts.append("обращается к " + ", ".join(seen))
-            if c.down:
+            if c.down and c.kind == DOCKER_KIND:
+                facts.append(f"не работает {c.down} из {c.replicas}")
+            elif c.down:
                 facts.append(f"мониторингу не отвечает {c.down} из {c.replicas}")
             if not namespace and c.metrics_jobs == [c.name]:
                 pass  # сервис и есть этот job, повторять незачем
@@ -92,6 +122,6 @@ class SystemMap:
             lines.append(f"- {c.name}: " + "; ".join(facts))
         alerts = sorted({a.name for a in self.alerts if a.namespace == namespace})
         if alerts:
-            whom = "этого namespace" if namespace else "них"
+            whom = "этого namespace" if namespace and not docker else "них"
             lines.append(f"Алерты, настроенные для {whom}: " + ", ".join(alerts))
         return "\n".join(lines)

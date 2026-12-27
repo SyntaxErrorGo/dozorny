@@ -38,6 +38,11 @@
       <input type="text" name="opensearch" value="{{ form.opensearch }}" placeholder="http://opensearch:9200">
       <small>Если логи лежат там, а не в Loki.</small>
     </label>
+    <label>Адрес Docker
+      <input type="text" name="docker" value="{{ form.docker }}" placeholder="http://docker-proxy:2375">
+      <small>Необязательно. С ним карта полная с первой секунды: все контейнеры машины, их состояние и кто от кого зависит.
+        Это должен быть адрес прокладки, которая пропускает только чтение, а не сам сокет Docker.</small>
+    </label>
     <div class="pair">
       <label>Адрес модели
         <input type="text" name="llm_base_url" value="{{ form.llm_base_url }}" placeholder="http://localhost:11434/v1">

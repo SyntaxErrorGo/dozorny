@@ -485,3 +485,189 @@ def test_calls_between_services_are_taken_from_tracing_metrics_when_they_exist()
     )
     system_map = asyncio.run(discover([collector], [], START, auto=True))
     assert system_map.component("", "shop").depends_on == ["payments"] and system_map.notes == []
+
+
+# --- Docker и карта, полная сразу при подключении ---
+
+BOXES = [
+    {
+        "Id": "a1",
+        "Names": ["/stand-shop-1"],
+        "Image": "stand-shop",
+        "State": "running",
+        "Labels": {
+            "com.docker.compose.project": "stand",
+            "com.docker.compose.service": "shop",
+            "com.docker.compose.depends_on": "db:service_healthy:false",
+        },
+    },
+    {
+        "Id": "b2",
+        "Names": ["/stand-db-1"],
+        "Image": "postgres:16",
+        "State": "exited",
+        "Labels": {"com.docker.compose.project": "stand", "com.docker.compose.service": "db"},
+    },
+    {
+        "Id": "c3",
+        "Names": ["/stand-cache-1"],
+        "Image": "redis:7",
+        "State": "running",
+        "Labels": {"com.docker.compose.project": "stand", "com.docker.compose.service": "cache"},
+    },
+    {"Id": "d4", "Names": ["/someone-else"], "Image": "nginx", "State": "running", "Labels": {}},
+]
+DETAILS = {
+    "a1": {
+        "State": {"Status": "running", "StartedAt": "2026-01-01T11:00:05.123Z", "FinishedAt": "0001-01-01T00:00:00Z"},
+        "RestartCount": 2,
+        "HostConfig": {"Memory": 268435456},
+        "Config": {"Env": ["CACHE_URL=redis://:topsecret@cache:6379/0", "PATH=/usr/bin"]},
+    },
+    "b2": {
+        "State": {"Status": "exited", "ExitCode": 137, "OOMKilled": True, "FinishedAt": "2026-01-01T12:03:40.5Z"},
+        "HostConfig": {"Memory": 0},
+        "Config": {"Env": ["POSTGRES_PASSWORD=topsecret", "POSTGRES_USER=shop", "POSTGRES_DB=shop"]},
+    },
+}
+
+
+def docker_source(**cfg):
+    from dozorny.adapters.collect.docker import DockerCollector, DockerConfig
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/containers/json":
+            return httpx.Response(200, json=BOXES)
+        return httpx.Response(200, json=DETAILS.get(request.url.path.split("/")[2], {}))
+
+    return DockerCollector(
+        DockerConfig(type="docker", url="http://proxy:2375", **cfg), transport=httpx.MockTransport(handler)
+    )
+
+
+def test_docker_shows_every_container_and_who_needs_whom_right_at_connect():
+    system_map = asyncio.run(discover([docker_source()], [], START, auto=True))
+    shop, db = system_map.component("stand", "shop"), system_map.component("stand", "db")
+    # связь с базой записана в docker compose, связь с кэшем видна по адресу в настройках
+    assert shop.depends_on == ["cache", "db"] and shop.memory_limits == {"shop": "256Mi"}
+    assert (db.replicas, db.down, db.kind) == (1, 1, "контейнер Docker")
+    assert db.depends_on == []  # пользователь базы назван как сервис, но это не адрес: связи нет
+    assert system_map.component("", "someone-else") is not None  # контейнер без проекта тоже на карте
+    assert "Контейнеры Docker вне проектов" in system_map.describe("")
+    text = system_map.describe("stand")
+    assert "Проект Docker stand" in text and "db: контейнер Docker; реплик 1; не работает 1 из 1" in text
+    assert "topsecret" not in json.dumps(system_map.to_json())  # значения настроек никуда не уходят
+
+    only = asyncio.run(discover([docker_source(project="stand")], [], START, auto=True))
+    assert {c.name for c in only.components} == {"shop", "db", "cache"}
+
+
+def test_docker_tells_the_state_of_the_service_and_of_those_it_depends_on():
+    (ev,) = asyncio.run(docker_source().collect(alert(job="shop"), START, END))
+    assert ev.stats == {"containers": 3}
+    first, *rest = ev.text.splitlines()
+    assert first.startswith("shop (контейнер stand-shop-1): работает с 11:00:05, перезапусков 2, лимит памяти 256Mi")
+    assert any("db (контейнер stand-db-1): НЕ РАБОТАЕТ (exited), остановлен в 12:03:40 с кодом 137" in r for r in rest)
+    assert any("убит за превышение памяти" in r for r in rest) and "topsecret" not in ev.text
+    assert "someone-else" not in ev.text  # чужие контейнеры в разбор не попадают
+    assert asyncio.run(docker_source().collect(alert(job="billing"), START, END)) == []  # алерт не про эту машину
+    assert asyncio.run(docker_source().collect(alert(), START, END)) == []
+
+
+def test_prometheus_marks_services_found_by_docker_instead_of_duplicating_them():
+    system_map = asyncio.run(discover([docker_source(), prometheus([])], [], START, auto=True))
+    shops = [c for c in system_map.components if c.name == "shop"]
+    assert len(shops) == 1 and shops[0].namespace == "stand" and shops[0].metrics_jobs == ["shop"]
+    assert system_map.component("stand", "db").metrics_jobs == []  # база есть, а мониторинг её не опрашивает
+    assert {a.namespace for a in system_map.alerts} == {"stand"}  # правила про shop легли в его проект
+    # алерту без метки namespace достаётся описание проекта, в котором живёт его сервис
+    assert system_map.home({"alertname": "A", "job": "shop"}, ["shop"]) == "stand"
+    store = SQLiteStore(":memory:")
+    store.save_map(system_map.to_json(), START)
+    context = make_worker(store)._system_context(alert(job="shop"))
+    assert "Проект Docker stand" in context and "обращается к cache, db" in context
+
+
+def test_logs_tell_who_writes_them_and_whom_they_failed_to_reach_before_any_alert(monkeypatch):
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path.endswith("/values"):
+            values = ["shop", "billing"] if path.split("/")[-2] == "service_name" else []
+            return httpx.Response(200, json={"status": "success", "data": values})
+        assert "refused" in request.url.params["query"]  # спрашиваем только строки с отказом подключения
+        line = json.dumps({"level": "ERROR", "message": "dial tcp payments:8443: connect: connection refused"})
+        result = [{"stream": {"service_name": "billing"}, "values": [["1", line]]}]
+        return httpx.Response(200, json={"data": {"result": result}})
+
+    loki_source = LokiCollector(LokiConfig(type="loki", url="http://loki:3100"), transport=httpx.MockTransport(handler))
+    system_map = asyncio.run(discover([loki_source], [], START, auto=True))
+    assert {(c.name, c.kind) for c in system_map.components} == {("shop", "пишет логи"), ("billing", "пишет логи")}
+    assert system_map.found_links == [
+        ("billing", "payments", "8443", "dial tcp payments:8443: connect: connection refused")
+    ]
+    assert "found_links" not in system_map.to_json()
+
+    # найденное при осмотре сохраняется как связь и ложится на карту, без единого алерта
+    from dozorny.core import links
+
+    store = SQLiteStore(":memory:")
+    deps = wiring.Deps(intakes={}, worker=make_worker(store), token="", discoverers=[loki_source], auto_map=True)
+    asyncio.run(deps.refresh_map())
+    asyncio.run(deps.refresh_map())  # второй осмотр ту же связь не дублирует и счётчик не накручивает
+    assert [(r["source"], r["target"], r["seen"]) for r in store.links()] == [("billing", "payments", 1)]
+    assert links.current_map(store).component("", "billing").depends_on == ["payments"]
+    assert asyncio.run(discover([loki_source], ["prod"], START)).components == []  # при ручном списке не вмешивается
+
+
+def test_services_known_only_to_cluster_metrics_get_on_the_map():
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v1/rules":
+            return httpx.Response(200, json={"data": {"groups": []}})
+        if request.url.path == "/api/v1/targets":
+            return httpx.Response(200, json=TARGETS)
+        query = request.url.params["query"]
+        if query == "kube_deployment_spec_replicas":
+            series = [{"metric": {"namespace": "prod", "deployment": "orders"}, "value": [0, "3"]}]
+            return httpx.Response(200, json={"data": {"result": series}})
+        return httpx.Response(200, json={"data": {"result": []}})
+
+    collector = PrometheusCollector(
+        PrometheusConfig(type="prometheus", url="http://prom:9090"), transport=httpx.MockTransport(handler)
+    )
+    system_map = asyncio.run(discover([collector], [], START, auto=True))
+    orders = system_map.component("prod", "orders")
+    assert orders and (orders.replicas, orders.kind) == (3, "Deployment, по метрикам") and orders.metrics_jobs == []
+
+
+def test_inside_a_cluster_kubernetes_is_connected_without_being_asked(tmp_path, monkeypatch):
+    token = tmp_path / "token"
+    token.write_text("x")
+    monkeypatch.setattr(config, "IN_CLUSTER", token)
+    types = [
+        s["type"]
+        for s in config.from_addresses({"prometheus": "http://prom:9090", "docker": "http://p:2375"})["sources"]
+    ]
+    assert types == ["prometheus", "docker", "kubernetes"]
+    monkeypatch.setattr(config, "IN_CLUSTER", tmp_path / "missing")
+    assert [s["type"] for s in config.from_addresses({"prometheus": "http://prom:9090"})["sources"]] == ["prometheus"]
+
+
+def test_kubernetes_finds_namespaces_by_itself_when_none_are_named():
+    from dozorny.adapters.collect.kubernetes import KubernetesCollector, KubernetesConfig
+
+    asked: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        asked.append(request.url.path)
+        if request.url.path == "/api/v1/namespaces":
+            names = ["prod", "kube-system", "kube-public"]
+            return httpx.Response(200, json={"items": [{"metadata": {"name": n}} for n in names]})
+        if request.url.path == "/apis/apps/v1/namespaces/prod/deployments":
+            spec = {"replicas": 2, "template": {"spec": {"containers": [{"name": "orders", "image": "orders:1"}]}}}
+            return httpx.Response(200, json={"items": [{"metadata": {"name": "orders"}, "spec": spec}]})
+        return httpx.Response(200, json={"items": []})
+
+    cluster = KubernetesCollector(KubernetesConfig(type="kubernetes"), transport=httpx.MockTransport(handler))
+    system_map = asyncio.run(discover([cluster], [], START, auto=True))
+    assert system_map.namespaces == ["prod"] and system_map.component("prod", "orders").replicas == 2
+    assert not [p for p in asked if "kube-system" in p]  # служебные namespace не осматриваются

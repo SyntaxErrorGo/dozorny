@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from .docker import DockerCollector
 from .kubernetes import KubernetesCollector
 from .loki import LokiCollector
 from .opensearch import OpenSearchCollector
@@ -15,5 +16,6 @@ REGISTRY: dict[str, Any] = {
     OpenSearchCollector.name: OpenSearchCollector,
     LokiCollector.name: LokiCollector,
     KubernetesCollector.name: KubernetesCollector,
+    DockerCollector.name: DockerCollector,
     ZabbixCollector.name: ZabbixCollector,
 }

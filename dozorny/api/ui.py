@@ -40,6 +40,7 @@ STAT = {
     "items": "метрик",
     "problems": "проблем",
     "alerts": "алертов",
+    "containers": "контейнеров",
 }
 STATE = {
     "queued": (
@@ -488,7 +489,8 @@ def mount_ui(app: FastAPI, deps: Deps) -> None:
         given["llm_model"] = given["llm_model"] or deps.worker.reasoner.model
         if not given["prometheus"]:
             return setup_page(given, [], "Нужен хотя бы адрес Prometheus: без него неоткуда брать алерты.", 422)
-        wrong = [k for k in ("prometheus", "loki", "opensearch", "llm_base_url") if given[k] and not _is_url(given[k])]
+        urls = ("prometheus", "loki", "opensearch", "docker", "llm_base_url")
+        wrong = [k for k in urls if given[k] and not _is_url(given[k])]
         if wrong:
             return setup_page(given, [], "Адрес должен начинаться с http:// или https://", 422)
 
@@ -497,6 +499,8 @@ def mount_ui(app: FastAPI, deps: Deps) -> None:
             checks.append(probe.loki(given["loki"]))
         if given["opensearch"]:
             checks.append(probe.opensearch(given["opensearch"]))
+        if given["docker"]:
+            checks.append(probe.docker(given["docker"]))
         checks.append(probe.model(given["llm_base_url"], given["llm_model"]))
         probes = list(await asyncio.gather(*checks))
         # Источники должны ответить все. Модель может быть временно выключена: без неё отчёты приходят

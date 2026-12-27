@@ -3,14 +3,30 @@
 from __future__ import annotations
 
 import os
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
+from ...core.links import FAILURE_WORDS, extract
 from ...core.models import Alert, Evidence
+from ...core.sysmap import LOGS_ONLY, NO_NAMESPACE, Component, SystemMap
 from ...reduce import logs
+
+# В каких полях записи обычно лежит имя сервиса. Берётся первое непустое.
+SERVICE_FIELDS = (
+    "service", "service.name", "app", "job", "container_name", "kubernetes.container_name", "kubernetes.labels.app",
+)  # fmt: skip
+
+
+def _field(source: dict[str, object], path: str) -> str:
+    value: object = source.get(path)
+    if value is None:
+        value = source
+        for part in path.split("."):
+            value = value.get(part) if isinstance(value, dict) else None
+    return str(value) if value not in (None, "") and not isinstance(value, dict) else ""
 
 
 class OpenSearchConfig(BaseModel):
@@ -100,3 +116,41 @@ class OpenSearchCollector:
         text = head + "\n" + (logs.render(top, start, end) if top else "строк нет")
         stats = {"lines": len(rows), "templates": len(clusters)}
         return [Evidence(self.name, cfg.title, text, stats)]
+
+    async def discover(self, system_map: SystemMap) -> None:
+        """При подключении: кто пишет логи и к кому эти сервисы не могли достучаться за последний час."""
+        if not system_map.auto:
+            return
+        cfg = self.cfg
+        end = datetime.now(UTC)
+        body = {
+            "size": 500,
+            "sort": [{cfg.time_field: "desc"}],
+            "query": {
+                "bool": {
+                    "filter": [
+                        {
+                            "range": {
+                                cfg.time_field: {"gte": (end - timedelta(hours=1)).isoformat(), "lte": end.isoformat()}
+                            }
+                        },
+                        {"query_string": {"query": " OR ".join(f'"{w}"' for w in FAILURE_WORDS)}},
+                    ]
+                }
+            },
+        }
+        async with httpx.AsyncClient(timeout=cfg.timeout_s, auth=self.auth, transport=self._transport) as client:
+            r = await client.post(f"{self.url}/{cfg.index}/_search", json=body)
+            r.raise_for_status()
+        for hit in r.json()["hits"]["hits"]:
+            src = hit.get("_source") or {}
+            source = next((v for v in (_field(src, f) for f in SERVICE_FIELDS) if v), "")
+            if not source:
+                continue
+            if not any(c.name == source for c in system_map.components):
+                system_map.components.append(Component(NO_NAMESPACE, source, LOGS_ONLY))
+                if NO_NAMESPACE not in system_map.namespaces:
+                    system_map.namespaces.append(NO_NAMESPACE)
+            for target, (port, example) in extract(self._message(src)).items():
+                if target != source.lower():
+                    system_map.found_links.append((source, target, port, example))

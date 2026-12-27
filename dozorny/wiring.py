@@ -50,6 +50,12 @@ class Deps:
             return None
         now = datetime.now(UTC)
         system_map = await discover(self.discoverers, self.namespaces, now, auto=self.auto_map)
+        store = self.worker.store
+        known = {(row["source"], row["target"]) for row in store.links()}
+        for source, target, port, example in system_map.found_links:
+            if (source, target) not in known and source != target:
+                store.note_link(source, target, port, example, now)
+                known.add((source, target))
         self.worker.store.save_map(system_map.to_json(), now)
         return system_map
 
@@ -136,9 +142,13 @@ def build_reasoner(cfg: Config) -> OpenAICompatReasoner:
 
 
 def _discoverers(collectors: list[Collector]) -> list[Discoverer]:
-    # Осматривать систему умеют источники, у которых есть метод discover. Kubernetes идёт первым:
-    # он создаёт на карте сервисы, остальные их дополняют.
-    able = sorted((c for c in collectors if hasattr(c, "discover")), key=lambda c: c.name != "kubernetes")
+    # Осматривать систему умеют источники, у которых есть метод discover. Сначала те, кто знает сервисы
+    # наверняка (Kubernetes, Docker), потом мониторинг, в конце логи: каждый дополняет то, что нашли до него.
+    order = ["kubernetes", "docker", "prometheus"]
+    able = sorted(
+        (c for c in collectors if hasattr(c, "discover")),
+        key=lambda c: order.index(c.name) if c.name in order else len(order),
+    )
     return able  # type: ignore[return-value]
 
 

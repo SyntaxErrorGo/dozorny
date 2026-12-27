@@ -134,3 +134,9 @@ notify:
 #   - type: loki
 #     url: http://localhost:3100
 #     query: '{namespace="$namespace", pod="$pod"}'
+#
+# Контейнеры Docker: карта и состояние. Адрес прокладки только на чтение, не сокета (README, «Доступ к Docker»):
+#   - type: docker
+#     url: http://docker-proxy:2375
+#     project: my-compose-project   # необязательно: только контейнеры этого проекта
+

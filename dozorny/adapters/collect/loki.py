@@ -5,13 +5,15 @@ from __future__ import annotations
 import json
 import os
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
+from ...core.links import FAILURES, extract
 from ...core.models import Alert, Evidence
+from ...core.sysmap import LOGS_ONLY, NO_NAMESPACE, Component, SystemMap
 from ...reduce import logs
 
 AUTO = "auto"
@@ -152,6 +154,46 @@ class LokiCollector:
             head += "\n" + quiet
         text = head + "\n" + (logs.render(top, start, end) if top else "строк нет")
         return [Evidence(self.name, cfg.title, text, {"lines": len(rows), "templates": len(clusters)})]
+
+    async def discover(self, system_map: SystemMap) -> None:
+        """При подключении: кто пишет логи и к кому эти сервисы не могли достучаться за последний час."""
+        if not system_map.auto:
+            return
+        end = datetime.now(UTC)
+        start = end - timedelta(hours=1)
+        async with httpx.AsyncClient(
+            timeout=self.cfg.timeout_s, auth=self.auth, headers=self.headers, transport=self._transport
+        ) as client:
+            for label in STREAM_LABELS:
+                if label in ("pod", "instance", "host"):
+                    continue  # это не имена сервисов
+                values = await self._label_values(client, label, start, end)
+                if not values:
+                    continue
+                for name in sorted(values)[:200]:
+                    if system_map.named(name) is None and not any(c.name == name for c in system_map.components):
+                        system_map.components.append(Component(NO_NAMESPACE, name, LOGS_ONLY))
+                        if NO_NAMESPACE not in system_map.namespaces:
+                            system_map.namespaces.append(NO_NAMESPACE)
+                r = await client.get(
+                    f"{self.url}/loki/api/v1/query_range",
+                    params={
+                        "query": f'{{{label}=~".+"}} |~ "(?i){FAILURES}"',
+                        "start": _ns(start),
+                        "end": _ns(end),
+                        "limit": 500,
+                        "direction": "backward",
+                    },
+                )
+                r.raise_for_status()
+                for stream in r.json()["data"]["result"]:
+                    source = str((stream.get("stream") or {}).get(label, ""))
+                    for _, line in stream.get("values") or []:
+                        _, message = self._split(str(line), stream.get("stream") or {})
+                        for target, (port, example) in extract(message).items():
+                            if source and target != source.lower():
+                                system_map.found_links.append((source, target, port, example))
+                break  # одной метки с именами сервисов достаточно
 
     async def _total(self, client: httpx.AsyncClient, selector: str, start: datetime, end: datetime) -> int:
         """Сколько строк было за окно на самом деле: выборка ограничена пределом, а знать полный объём полезно."""

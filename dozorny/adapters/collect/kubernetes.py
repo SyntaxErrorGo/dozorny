@@ -170,7 +170,11 @@ class KubernetesCollector:
 
     async def discover(self, system_map: SystemMap) -> None:
         async with self._client() as client:
-            for ns in self.cfg.discover_namespaces or system_map.namespaces:
+            targets = self.cfg.discover_namespaces or list(system_map.namespaces)
+            if not targets and system_map.auto:
+                targets = await self._namespaces(client)
+                system_map.namespaces.extend(n for n in targets if n not in system_map.namespaces)
+            for ns in targets:
                 found = []
                 for path, kind in WORKLOADS.items():
                     for item in await self._items(client, f"/apis/apps/v1/namespaces/{ns}/{path}"):
@@ -179,6 +183,16 @@ class KubernetesCollector:
                 for component, item in found:
                     component.depends_on = self._references(item, [n for n in names if n != component.name])
                     system_map.components.append(component)
+
+    async def _namespaces(self, client: httpx.AsyncClient) -> list[str]:
+        """Все namespace, кроме служебных. Если списка кластер не даёт, то один: тот, где запущен сам dozorny."""
+        try:
+            items = await self._items(client, "/api/v1/namespaces")
+            names = [str(i["metadata"]["name"]) for i in items]
+            return [n for n in names if not n.startswith("kube-")]
+        except (httpx.HTTPError, KeyError):
+            own = Path(f"{SA}/namespace")
+            return [own.read_text().strip()] if own.is_file() else []
 
     @staticmethod
     def _component(ns: str, kind: str, item: dict[str, Any]) -> Component:
