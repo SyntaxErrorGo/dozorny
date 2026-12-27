@@ -6,6 +6,7 @@ import asyncio
 import logging
 import time
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 from prometheus_client import Counter, Histogram
@@ -67,10 +68,12 @@ async def investigate(
     related: Sequence[Alert] = (),
     history: Sequence[str] = (),
     extra: Callable[[datetime, datetime], Sequence[Evidence]] | None = None,
+    needs: Sequence[str] = (),
 ) -> Outcome:
     """related: алерты того же инцидента. Они добавляют метки для сбора данных и идут в выжимку списком.
 
     extra: что dozorny знает сам, без похода в источники, например изменения в системе за окно.
+    needs: от кого зависит сервис, о котором алерт. Источники смотрят и на них: причина часто у соседа.
     """
     start, end = window_for(alert, before, after)
     log.info(
@@ -79,7 +82,11 @@ async def investigate(
         f"{end:%H:%M:%S}",
         ", ".join(c.name for c in collectors) or "нет ни одного",
     )
-    evidence = await collect_evidence(merge_labels(alert, related), collectors, start, end)
+    asked = merge_labels(alert, related)
+    if needs:
+        # служебная метка для источников. В данные для модели и в базу она не попадает: там остаётся сам алерт
+        asked = replace(asked, labels={**asked.labels, "__needs": ",".join(needs)})
+    evidence = await collect_evidence(asked, collectors, start, end)
     for ev in evidence:
         stats = ", ".join(f"{k}={v}" for k, v in ev.stats.items()) or "без счётчиков"
         log.info("        %s: «%s» %s", ev.source, ev.title, stats if ev.ok else "НЕ ОТВЕТИЛ")

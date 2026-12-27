@@ -10,3 +10,5 @@ scrape_configs:
     static_configs: [{targets: ["shop:8000"]}]
   - job_name: dozorny
     static_configs: [{targets: ["dozorny:8080"]}]
+  - job_name: postgres
+    static_configs: [{targets: ["postgres-exporter:9187"]}]

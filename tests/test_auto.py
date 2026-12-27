@@ -89,6 +89,8 @@ def prometheus(seen, **cfg):
             return httpx.Response(200, json=RULES)
         if request.url.path == "/api/v1/targets":
             return httpx.Response(200, json=TARGETS)
+        if request.url.path == "/api/v1/query":
+            return httpx.Response(200, json={"data": {"result": []}})  # сборщиков баз и серверов здесь нет
         query = request.url.params["query"]
         seen.append(query)
         if "process_" in query:
@@ -555,7 +557,7 @@ def test_docker_shows_every_container_and_who_needs_whom_right_at_connect():
     assert system_map.component("", "someone-else") is not None  # контейнер без проекта тоже на карте
     assert "Контейнеры Docker вне проектов" in system_map.describe("")
     text = system_map.describe("stand")
-    assert "Проект Docker stand" in text and "db: контейнер Docker; реплик 1; не работает 1 из 1" in text
+    assert "Проект Docker stand" in text and "db: контейнер Docker; реплик 1; упал 1 из 1" in text
     assert "topsecret" not in json.dumps(system_map.to_json())  # значения настроек никуда не уходят
 
     only = asyncio.run(discover([docker_source(project="stand")], [], START, auto=True))
@@ -592,6 +594,8 @@ def test_flat_metrics_are_not_shown_to_the_model():
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/api/v1/rules":
             return httpx.Response(200, json={"data": {"groups": []}})
+        if request.url.path == "/api/v1/query":
+            return httpx.Response(200, json={"data": {"result": []}})
         query = request.url.params["query"]
         flat = [[START.timestamp() + i * 15, "1"] for i in range(10)]
         jump = [[START.timestamp() + i * 15, "100" if i < 5 else "900"] for i in range(10)]

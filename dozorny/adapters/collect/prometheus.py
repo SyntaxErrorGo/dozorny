@@ -7,6 +7,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
+from itertools import pairwise
 from typing import Any, Literal
 
 import httpx
@@ -111,6 +112,205 @@ HOST_CATALOGUE: list[tuple[str, str, Callable[[list[float]], bool]]] = [
 ]
 
 
+def _held(values: list[float]) -> bool:
+    """Держалось хотя бы две точки подряд, а не мелькнуло один раз."""
+    return any(a > 0 and b > 0 for a, b in pairwise(values))
+
+
+def _grew(floor: float) -> Callable[[list[float]], bool]:
+    """Выросло хотя бы вдвое и поднялось выше порога: очередь копится, а не просто большая."""
+
+    def check(values: list[float]) -> bool:
+        return max(values) > floor and max(values) > 2 * max(min(values), 1e-9)
+
+    return check
+
+
+@dataclass(frozen=True)
+class Pack:
+    """Что смотреть у одной технологии: базы, кэша, очереди, проверки снаружи.
+
+    Данные берутся из её стандартного сборщика метрик в Prometheus. locator это метрика, по меткам которой
+    видно, за какой системой сборщик смотрит. В выражениях {T} заменяется на отбор именно этой системы.
+    Каждая строка показывается, только если выполнено её условие: ровное и здоровое модели не уходит.
+    """
+
+    name: str
+    locator: str
+    # Что это значит словами, название величины, выражение и условие, при котором строка показывается.
+    # Слова идут первыми: маленькая модель по одной цифре 0.98 не догадывается, что подключения кончились.
+    asks: tuple[tuple[str, str, str, Callable[[list[float]], bool]], ...]
+
+
+PACKS = (
+    Pack(
+        "Postgres",
+        "pg_settings_max_connections",
+        (
+            ("база не отвечает своему сборщику метрик", "отвечает (1 да, 0 нет)", "pg_up{T}", lambda v: min(v) < 1),
+            (
+                "подключения к базе почти кончились, новым запросам подключиться некуда",
+                "занято подключений, доля от предела",
+                "sum(pg_stat_database_numbackends{T}) / max(pg_settings_max_connections{T})",
+                lambda v: max(v) > 0.8,
+            ),
+            (
+                "таблица в базе заблокирована целиком, остальные запросы к ней ждут",
+                "блокировок AccessExclusiveLock",
+                'sum(pg_locks_count{T,mode="accessexclusivelock"})',
+                _held,
+            ),
+            (
+                "в базе висит долгая транзакция, она может держать блокировки",
+                "самая долгая транзакция, секунды",
+                "max(pg_stat_activity_max_tx_duration{T})",
+                lambda v: max(v) > 30,
+            ),
+            (
+                "в базе были взаимные блокировки запросов",
+                "взаимных блокировок за 10 минут",
+                "sum(increase(pg_stat_database_deadlocks{T}[10m]))",
+                lambda v: max(v) > 0,
+            ),
+            (
+                "в базе резко выросло число откатов транзакций",
+                "откатов транзакций в секунду",
+                "sum(rate(pg_stat_database_xact_rollback{T}[1m]))",
+                lambda v: max(v) > 1 and max(v) > 2 * max(min(v), 1e-9),
+            ),
+        ),
+    ),
+    Pack(
+        "Redis",
+        "redis_up",
+        (
+            ("кэш не отвечает своему сборщику метрик", "отвечает (1 да, 0 нет)", "redis_up{T}", lambda v: min(v) < 1),
+            (
+                "память кэша почти кончилась",
+                "занято памяти, доля от предела",
+                "redis_memory_used_bytes{T} / (redis_memory_max_bytes{T} > 0)",
+                lambda v: max(v) > 0.9,
+            ),
+            (
+                "кэш выбрасывает ключи, потому что ему не хватает памяти",
+                "вытеснено ключей в секунду",
+                "rate(redis_evicted_keys_total{T}[1m])",
+                lambda v: max(v) > 0,
+            ),
+            (
+                "кэш отклоняет новые подключения",
+                "отклонено подключений за 10 минут",
+                "increase(redis_rejected_connections_total{T}[10m])",
+                lambda v: max(v) > 0,
+            ),
+            (
+                "подключения к кэшу почти кончились",
+                "занято подключений, доля от предела",
+                "redis_connected_clients{T} / redis_config_maxclients{T}",
+                lambda v: max(v) > 0.8,
+            ),
+        ),
+    ),
+    Pack(
+        "Kafka",
+        "kafka_brokers",
+        (
+            (
+                "число брокеров в кластере менялось",
+                "брокеров в кластере",
+                "kafka_brokers{T}",
+                lambda v: min(v) < max(v),
+            ),
+            (
+                "потребители не успевают разбирать сообщения, отставание растёт",
+                "отставание потребителей, сообщений",
+                "sum by (consumergroup) (kafka_consumergroup_lag{T})",
+                _grew(1000),
+            ),
+            (
+                "у части разделов не хватает копий данных",
+                "разделов без полного набора копий",
+                "sum(kafka_topic_partition_under_replicated_partition{T})",
+                lambda v: max(v) > 0,
+            ),
+        ),
+    ),
+    Pack(
+        "RabbitMQ",
+        "rabbitmq_identity_info",
+        (
+            (
+                "сообщения копятся в очередях, их не успевают забирать",
+                "сообщений ждёт в очередях",
+                "sum(rabbitmq_queue_messages_ready{T})",
+                _grew(1000),
+            ),
+            (
+                "сообщения выданы обработчикам, но те их не подтверждают",
+                "сообщений выдано и не подтверждено",
+                "sum(rabbitmq_queue_messages_unacked{T})",
+                _grew(1000),
+            ),
+            (
+                "очередь подняла тревогу по памяти и не принимает сообщения",
+                "тревога по памяти (1 да)",
+                "max(rabbitmq_alarms_memory_used_watermark{T})",
+                lambda v: max(v) > 0,
+            ),
+            (
+                "очередь подняла тревогу по месту на диске и не принимает сообщения",
+                "тревога по месту на диске (1 да)",
+                "max(rabbitmq_alarms_free_disk_space_watermark{T})",
+                lambda v: max(v) > 0,
+            ),
+        ),
+    ),
+    Pack(
+        "Проверка снаружи",
+        "probe_success",
+        (
+            ("снаружи сервис недоступен", "проверка проходит (1 да, 0 нет)", "probe_success{T}", lambda v: min(v) < 1),
+            (
+                "снаружи сервис стал отвечать медленно",
+                "время ответа, секунды",
+                "probe_duration_seconds{T}",
+                lambda v: max(v) > 2 and max(v) > 2 * min(v),
+            ),
+            (
+                "сертификат скоро кончится",
+                "дней до конца сертификата",
+                "(probe_ssl_earliest_cert_expiry{T} - time()) / 86400",
+                lambda v: min(v) < 14,
+            ),
+            (
+                "снаружи сервис отдаёт ошибку",
+                "код ответа HTTP",
+                "probe_http_status_code{T}",
+                lambda v: max(v) >= 400 or min(v) == 0,
+            ),
+        ),
+    ),
+)
+SILENT = "сборщик метрик перестал отвечать, значит, сама система зависла или недоступна. Сборщик отвечает (1 да, 0 нет)"
+LOCATE_BACK = "2h"
+MAX_NEIGHBOURS = 8  # сколько имён (сам сервис и его соседи) проверять по технологиям за один разбор
+
+
+OWN_LABELS = ("__name__", "instance", "job")  # это адрес и имя самого сборщика, а не того, за кем он смотрит
+
+
+def mentions(labels: dict[str, str], name: str) -> bool:
+    """Упомянуто ли имя сервиса в метках сборщика как адрес: db:5432, https://shop.example.com, redis://cache.
+
+    Сначала смотрим метки, которые называют саму систему (server, addr, target). Адрес и имя сборщика
+    учитываются, только если других меток нет: иначе сборщик postgres-exporter привяжется сам к себе.
+    """
+    word = re.compile(rf"(?<![\w-]){re.escape(name)}(?![\w-])")
+    about = [str(v) for k, v in labels.items() if k not in OWN_LABELS]
+    own = [str(v) for k, v in labels.items() if k in ("instance", "job")]
+    return any(word.search(v) for v in (about or own))
+
+
 def host_of(alert: Alert) -> str:
     """Имя или адрес машины, о которой алерт. Пусто, если по меткам его не понять."""
     for key in ("node", "nodename", "host", "hostname"):
@@ -205,6 +405,7 @@ class PrometheusCollector:
         self.auto = cfg.auto if cfg.auto is not None else not cfg.queries
         self._transport = transport  # подменяется в тестах
         self._rules: tuple[float, dict[str, list[dict[str, Any]]]] = (0.0, {})
+        self._located: dict[str, tuple[float, list[dict[str, str]]]] = {}
 
     async def _rule_for(self, client: httpx.AsyncClient, alert: Alert) -> dict[str, Any] | None:
         """Правило, по которому сработал алерт. Берётся у самого Prometheus."""
@@ -223,6 +424,55 @@ class PrometheusCollector:
             if all(alert.labels.get(k) == v for k, v in (rule.get("labels") or {}).items()):
                 return rule
         return candidates[0] if candidates else None
+
+    async def _locate(self, client: httpx.AsyncClient, pack: Pack) -> list[dict[str, str]]:
+        """За какими системами этой технологии смотрят сборщики. Спрашивается редко и запоминается."""
+        expires, found = self._located.get(pack.name, (0.0, []))
+        if expires < time.monotonic():
+            try:
+                # Ищем по данным за два часа, а не по последнему значению. Зависшая система вешает и свой
+                # сборщик: свежей метрики в этот момент нет, и без запаса мы потеряли бы его в самый нужный момент.
+                query = f"last_over_time({pack.locator}[{LOCATE_BACK}])"
+                r = await client.get(f"{self.url}/api/v1/query", params={"query": query})
+                r.raise_for_status()
+                found = [dict(s["metric"]) for s in r.json()["data"]["result"]]
+            except (httpx.HTTPError, KeyError, ValueError):
+                found = []
+            # пустой ответ не запоминаем надолго: сборщик могли только что поставить
+            keep = RULES_TTL_S if found else 30
+            self._located[pack.name] = (time.monotonic() + keep, found)
+        return found
+
+    async def _neighbour_asks(self, client: httpx.AsyncClient, alert: Alert) -> list[_Ask]:
+        """Что спросить про базу, кэш, очередь и проверки снаружи: у самого сервиса и у тех, от кого он зависит."""
+        names = alert.subject_values() + [n for n in alert.labels.get("__needs", "").split(",") if n]
+        names = [n for n in dict.fromkeys(names) if re.fullmatch(r"[\w.-]+", n)][:MAX_NEIGHBOURS]
+        asks: list[_Ask] = []
+        taken: set[tuple[str, str, str]] = set()
+        for pack in PACKS:
+            for labels in await self._locate(client, pack):
+                name = next((n for n in names if mentions(labels, n)), None)
+                key = (pack.name, labels.get("job", ""), labels.get("instance", ""))
+                if name is None or key in taken or '"' in key[1] + key[2]:
+                    continue
+                taken.add(key)
+                target = f'{{job="{key[1]}",instance="{key[2]}"}}'
+                # Сначала сам сборщик. Зависшая система вешает и его: цифр о ней тогда нет вовсе,
+                # и молчание сборщика остаётся единственным следом. Так бывает при блокировке таблицы в Postgres.
+                asks.append(
+                    _Ask(
+                        f"{pack.name} {name}: {SILENT}",
+                        f"up{target}",
+                        quiet=True,
+                        worth=lambda values: min(values) < 1,
+                    )
+                )
+                for meaning, title, expr, worth in pack.asks:
+                    # {T} стоит либо сразу после имени метрики, либо внутри уже открытых скобок с другими метками
+                    ready = expr.replace("{T,", target[:-1] + ",").replace("{T}", target)
+                    label = f"{pack.name} {name}: {meaning}. {title[0].upper()}{title[1:]}"
+                    asks.append(_Ask(label, ready, quiet=True, worth=worth))
+        return asks
 
     async def _asks(self, client: httpx.AsyncClient, alert: Alert) -> list[_Ask]:
         asks = [_Ask(q.name, alert.render(q.expr)) for q in self.cfg.queries if not alert.missing_labels(q.expr)]
@@ -247,7 +497,9 @@ class PrometheusCollector:
             pattern = re.escape(host).replace("\\-", "-")
             for name, template, worth in HOST_CATALOGUE:
                 asks.append(_Ask(name, template.replace("$__host", pattern), quiet=True, worth=worth))
-        return asks
+        # Соседи идут первыми. Про них говорится, только когда с ними беда, а беда у соседа чаще всего
+        # и есть причина: маленькая модель сильнее всего смотрит на начало данных.
+        return await self._neighbour_asks(client, alert) + asks
 
     async def collect(self, alert: Alert, start: datetime, end: datetime) -> list[Evidence]:
         lines: list[str] = []
@@ -298,6 +550,7 @@ class PrometheusCollector:
             calls = await self._calls(client)
             seen = await self._containers(client) if system_map.auto else []
             hosts = await self._hosts(client) if system_map.auto else []
+            watched = [(pack, tags) for pack in PACKS for tags in await self._locate(client, pack)]
         active = targets["data"]["activeTargets"]
         groups = rules["data"]["groups"]
         if system_map.auto:
@@ -313,6 +566,20 @@ class PrometheusCollector:
                     system_map.components.append(Component(namespace, name, kind, replicas=count))
                     if namespace not in system_map.namespaces:
                         system_map.namespaces.append(namespace)
+        for pack, tags in watched:
+            # сборщик смотрит за базой или кэшем: значит, сервис под присмотром, даже если сам метрик не отдаёт
+            owner = next((c for c in system_map.components if mentions(tags, c.name)), None)
+            via = str(tags.get("job", ""))
+            if owner is None:
+                continue
+            if via and via not in owner.metrics_jobs:
+                owner.metrics_jobs.append(via)
+            if pack.name not in owner.facts:
+                owner.facts.append(pack.name)
+            # задание Prometheus, которое опрашивает сборщик, это не отдельный сервис: оно уже учтено у владельца
+            system_map.components = [
+                c for c in system_map.components if not (c.kind == JOB_KIND and c.name == via and c is not owner)
+            ]
         for caller, callee in calls:
             for component in system_map.components:
                 if component.name == caller and callee != caller and callee not in component.depends_on:

@@ -102,6 +102,48 @@ def _subject(labels: dict[str, str]) -> str:
     return next((labels[k] for k in SUBJECT_LABELS if labels.get(k)), "")
 
 
+TEST_MESSAGE = "dozorny может писать сюда. Это проверочное сообщение, оно отправлено со страницы интеграций."
+# Куда можно слать разбор из интерфейса: название и пояснение, где взять то, что нужно ввести.
+INTEGRATIONS = {
+    "telegram": (
+        "Telegram",
+        "Создай бота у @BotFather, он выдаст токен. Добавь бота в чат и впиши номер чата: "
+        "для группы он начинается с минуса.",
+    ),
+    "slack": (
+        "Slack",
+        "В настройках Slack создай входящий вебхук (Incoming Webhook) для нужного канала и вставь его адрес.",
+    ),
+    "mattermost": (
+        "Mattermost",
+        "В Mattermost: Интеграции, Входящие вебхуки. Создай вебхук для канала и вставь его адрес.",
+    ),
+    "email": ("Почта", "Письмо с разбором через почтовый сервер. Адресов можно несколько, через запятую."),
+    "webhook": ("Свой вебхук", "На этот адрес уходит запрос POST с JSON: заголовок и текст разбора. Для своих систем."),
+}
+
+
+def _integration_problem(kind: str, values: dict[str, str]) -> str:
+    """Чего не хватает, чтобы интеграция заработала. Пусто, если всё на месте."""
+    if kind == "telegram":
+        if not values.get("telegram_token") or not values.get("telegram_chat_id"):
+            return "Нужны и токен бота, и номер чата."
+        if not values["telegram_chat_id"].lstrip("-@").replace("_", "").isalnum():
+            return "Номер чата это число, для группы с минусом в начале, или имя канала с собачкой."
+    if kind in ("slack", "mattermost", "webhook"):
+        url = values.get(f"{kind}_url", "")
+        if not _is_url(url):
+            return "Нужен адрес вебхука, он начинается с http:// или https://"
+    if kind == "email":
+        if not values.get("smtp_host") or not values.get("email_to"):
+            return "Нужны адрес почтового сервера и хотя бы один получатель."
+        if values.get("smtp_port") and not values["smtp_port"].isdigit():
+            return "Порт почтового сервера это число, обычно 587 или 465."
+        if values.get("smtp_tls") not in ("", "starttls", "ssl", "none", None):
+            return "Защита соединения: starttls, ssl или none."
+    return ""
+
+
 def _is_url(value: str) -> bool:
     return value.startswith(("http://", "https://")) and len(value) > 10 and " " not in value
 
@@ -530,6 +572,68 @@ def mount_ui(app: FastAPI, deps: Deps) -> None:
             sources=[c.name for c in deps.worker.collectors],
             polling=bool(deps.feeds),
         )
+
+    def integrations_page(note: str = "", ok: bool = True, kind: str = "", status: int = 200) -> Response:
+        saved = config.saved_integrations()
+        from_config = {n.name for n in deps.config_notifiers}
+        cards = []
+        for key, (title, hint) in INTEGRATIONS.items():
+            fields = config.INTEGRATION_FIELDS[key]
+            cards.append(
+                {
+                    "key": key,
+                    "title": title,
+                    "hint": hint,
+                    "on": any(n.name == key for n in deps.worker.notifiers),
+                    "from_config": key in from_config,
+                    # секреты на страницу не возвращаются: показываем только, что они заданы
+                    "values": {f: ("" if f in config.INTEGRATION_SECRETS else saved.get(f, "")) for f in fields},
+                    "kept": [f for f in fields if f in config.INTEGRATION_SECRETS and saved.get(f)],
+                }
+            )
+        return page("integrations.html", status=status, nav="integrations", cards=cards, note=note, ok=ok, kind=kind)
+
+    @app.get("/integrations", include_in_schema=False)
+    async def integrations(request: Request) -> Response:
+        if not signed_in(request):
+            return to("/login")
+        return integrations_page()
+
+    @app.post("/integrations", include_in_schema=False)
+    async def integrations_save(request: Request) -> Response:
+        if not signed_in(request):
+            return to("/login")
+        raw = parse_qs((await request.body()).decode(errors="replace"), keep_blank_values=True)
+        kind = (raw.get("kind") or [""])[0]
+        action = (raw.get("action") or ["save"])[0]
+        if kind not in config.INTEGRATION_FIELDS:
+            return integrations_page("Такой интеграции нет.", ok=False, status=422)
+        saved = config.saved_integrations()
+        fields = config.INTEGRATION_FIELDS[kind]
+        if action == "remove":
+            config.save_integrations({k: v for k, v in saved.items() if k not in fields})
+            wiring.apply_integrations(deps)
+            return integrations_page("Отключено.", kind=kind)
+        for name in fields:
+            value = (raw.get(name) or [""])[0].strip()[:500]
+            if value or name not in config.INTEGRATION_SECRETS:
+                saved[name] = value  # пустое поле секрета значит «оставить как было»
+        problem = _integration_problem(kind, saved)
+        if problem:
+            return integrations_page(problem, ok=False, kind=kind, status=422)
+        # Сначала пробуем отправить, и только если получилось, сохраняем: нерабочая настройка
+        # иначе молча терялa бы каждый отчёт.
+        (channel,) = [n for n in wiring.build_integrations({k: saved.get(k, "") for k in fields}) if n.name == kind]
+        try:
+            await channel.send("Проверка связи", TEST_MESSAGE)
+        except Exception as exc:
+            reason = str(exc).splitlines()[0][:300] if str(exc) else type(exc).__name__
+            return integrations_page(
+                f"Не подключено, проверочное сообщение не ушло: {reason}", ok=False, kind=kind, status=422
+            )
+        config.save_integrations(saved)
+        wiring.apply_integrations(deps)
+        return integrations_page("Подключено, проверочное сообщение отправлено.", kind=kind)
 
     @app.get("/setup", include_in_schema=False)
     async def setup_form(request: Request) -> Response:

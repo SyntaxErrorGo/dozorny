@@ -70,6 +70,8 @@ def diff(old: SystemMap, new: SystemMap) -> list[Change]:
                 note(key, f"перестал работать: не работает {became.down} из {became.replicas}")
             else:
                 note(key, "снова работает")
+        if was.stopped != became.stopped:
+            note(key, "остановлен командой" if became.stopped else "снова запущен")
         if was.memory_limits != became.memory_limits:
             note(key, f"лимит памяти: {_limits(was.memory_limits)} → {_limits(became.memory_limits)}")
 

@@ -30,6 +30,7 @@
       <span class="pick" data-pick="state" data-value="ok"><b class="lamp state-ok"></b> работает</span>
       <span class="pick" data-pick="state" data-value="alert"><b class="lamp state-alert"></b> только что был алерт</span>
       <span class="pick" data-pick="state" data-value="down"><b class="lamp state-down"></b> не работает</span>
+      <span class="pick" data-pick="state" data-value="stopped"><b class="lamp state-stopped"></b> остановлен</span>
       <span class="pick" data-pick="state" data-value="unknown"><b class="lamp state-unknown"></b> неизвестно</span>
       {% if head.unwatched %}<span class="pick" data-pick="unwatched" data-value="1" title="По такому сервису алертов не будет: Prometheus о нём не знает">без мониторинга <i>{{ head.unwatched }}</i></span>{% endif %}
     </p>

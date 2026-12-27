@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block title %}Интеграции dozorny{% endblock %}
+{% block body %}
+{% set labels = {
+  "telegram_token": "Токен бота", "telegram_chat_id": "Номер чата",
+  "slack_url": "Адрес вебхука", "mattermost_url": "Адрес вебхука", "webhook_url": "Адрес",
+  "email_to": "Кому", "email_from": "От кого", "smtp_host": "Почтовый сервер", "smtp_port": "Порт",
+  "smtp_user": "Имя для входа", "smtp_password": "Пароль", "smtp_tls": "Защита соединения"} %}
+{% set placeholders = {
+  "telegram_chat_id": "-1001234567890", "slack_url": "https://hooks.slack.com/services/…",
+  "mattermost_url": "https://mattermost.example.com/hooks/…", "webhook_url": "https://example.com/hook",
+  "email_to": "oncall@example.com", "email_from": "dozorny@example.com", "smtp_host": "smtp.example.com",
+  "smtp_port": "587", "smtp_tls": "starttls, ssl или none"} %}
+<main class="setup">
+  <h1>Интеграции</h1>
+  <p class="lead">Куда dozorny шлёт готовый разбор. Перед сохранением он отправляет проверочное сообщение: если оно не дошло, настройка не сохраняется. Разбор всегда остаётся и здесь, в интерфейсе.</p>
+
+  {% for c in cards %}
+  <section class="integration" id="{{ c.key }}">
+    <h2>{{ c.title }} <span class="badge {{ 'b-sure' if c.on else 'b-none' }}">{{ "Подключено" if c.on else "Не подключено" }}</span></h2>
+    <p class="hint">{{ c.hint }}</p>
+    {% if kind == c.key and note %}<p class="{{ 'done' if ok else 'error' }}">{{ note }}</p>{% endif %}
+    {% if c.from_config %}
+    <p class="hint">Задано в конфиге или переменными окружения, менять нужно там.</p>
+    {% else %}
+    <form method="post" action="/integrations#{{ c.key }}">
+      <input type="hidden" name="kind" value="{{ c.key }}">
+      {% for name, value in c["values"].items() %}
+      <label>{{ labels[name] }}
+        <input type="{{ 'password' if name in c.kept or name in ('telegram_token', 'smtp_password') else 'text' }}" name="{{ name }}" value="{{ value }}"
+          placeholder="{{ 'сохранено, оставь пустым, чтобы не менять' if name in c.kept else placeholders.get(name, '') }}" autocomplete="off">
+      </label>
+      {% endfor %}
+      <div class="row">
+        <button type="submit" class="primary" name="action" value="save">Проверить и сохранить</button>
+        {% if c.on %}<button type="submit" name="action" value="remove">Отключить</button>{% endif %}
+      </div>
+    </form>
+    {% endif %}
+  </section>
+  {% endfor %}
+  {% if note and not kind %}<p class="{{ 'done' if ok else 'error' }}">{{ note }}</p>{% endif %}
+</main>
+{% endblock %}

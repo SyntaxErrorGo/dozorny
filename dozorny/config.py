@@ -155,6 +155,37 @@ SETUP_FIELDS = ("prometheus", "loki", "opensearch", "docker", "llm_base_url", "l
 DEFAULT_LLM = {"base_url": "http://localhost:11434/v1", "model": "qwen2.5:3b"}
 
 
+# Куда слать разбор, если это задано в интерфейсе: чаты, почта, вебхук. Лежит рядом с базой отдельным файлом,
+# потому что здесь секреты: токен бота, адреса вебхуков, пароль почты. Файл закрыт для всех, кроме владельца.
+INTEGRATIONS_PATH = Path("data") / "integrations.json"
+INTEGRATION_FIELDS = {
+    "telegram": ("telegram_token", "telegram_chat_id"),
+    "slack": ("slack_url",),
+    "mattermost": ("mattermost_url",),
+    "webhook": ("webhook_url",),
+    "email": ("email_to", "email_from", "smtp_host", "smtp_port", "smtp_user", "smtp_password", "smtp_tls"),
+}
+# Что из этого секрет: на страницу обратно не выводится никогда.
+INTEGRATION_SECRETS = {"telegram_token", "slack_url", "mattermost_url", "webhook_url", "smtp_password"}
+
+
+def saved_integrations() -> dict[str, str]:
+    try:
+        data = json.loads(INTEGRATIONS_PATH.read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        return {}
+    known = {f for fields in INTEGRATION_FIELDS.values() for f in fields}
+    return {k: str(v) for k, v in data.items() if k in known and v} if isinstance(data, dict) else {}
+
+
+def save_integrations(values: dict[str, str]) -> None:
+    INTEGRATIONS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    INTEGRATIONS_PATH.touch(mode=0o600, exist_ok=True)
+    INTEGRATIONS_PATH.chmod(0o600)  # до записи: секрет не должен ни мгновения лежать открытым
+    data = {k: v.strip() for k, v in values.items() if v and v.strip()}
+    INTEGRATIONS_PATH.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
 def from_addresses(given: dict[str, str]) -> dict[str, Any]:
     """Конфиг из одних адресов: остальное dozorny подбирает сам. Без адреса Prometheus источников нет."""
     prometheus = given.get("prometheus", "").strip().rstrip("/")

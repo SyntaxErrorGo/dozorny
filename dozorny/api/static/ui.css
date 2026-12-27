@@ -312,6 +312,7 @@ details > pre { margin-bottom: 16px; }
 .kind-job    { --k: #1fae9f; --k-ink: #7fe0d5; --k-bg: #0e302d; }
 .kind-logs   { --k: #7389a1; --k-ink: #b4c4d6; --k-bg: #1d2630; }
 .kind-seen   { --k: #8d8d96; --k-ink: #b9b9c0; --k-bg: #242427; }
+.kind-host   { --k: #c08a3e; --k-ink: #f0c98a; --k-bg: #33240f; }
 .kind-other  { --k: #6f6c68; --k-ink: #b9b6b0; --k-bg: #242427; }
 .badge[class*="kind-"] { color: var(--k-ink); background: var(--k-bg); }
 .kindmark { flex: none; vertical-align: -5px; }
@@ -347,7 +348,7 @@ details > pre { margin-bottom: 16px; }
 .legend .lamp { width: 9px; height: 9px; border-radius: 50%; background: var(--ok); }
 .legend .lamp.state-alert { background: var(--warn); }
 .legend .lamp.state-down { background: var(--red); }
-.legend .lamp.state-unknown { background: transparent; box-shadow: inset 0 0 0 2px #6d6d74; }
+.legend .lamp.state-unknown, .legend .lamp.state-stopped { background: transparent; box-shadow: inset 0 0 0 2px #6d6d74; }
 .legend .line { width: 26px; height: 0; border-top: 2px solid #6d6d74; }
 .legend .line.learned { border-top-style: dashed; }
 .legend .line.broken { border-top-color: #e0392c; }
@@ -391,7 +392,7 @@ details > pre { margin-bottom: 16px; }
 .node .count-bg { fill: var(--warn-bg); }
 .node .count { fill: var(--warn); font: 600 12px var(--sans); }
 .node .lamp { fill: var(--ok); stroke: #18181b; stroke-width: 2.5; }
-.node.state-unknown .lamp { fill: #5c5c63; }
+.node.state-unknown .lamp, .node.state-stopped .lamp { fill: #5c5c63; }
 .node.state-alert .lamp { fill: var(--warn); }
 .node.state-down .lamp, .node.state-partial .lamp { fill: var(--red); }
 .node.state-alert .plate { stroke: #7d6220; }
@@ -478,6 +479,13 @@ button.primary:hover { background: #fff; border-color: #fff; color: var(--bg); }
 .probes span:last-child { color: var(--soft); }
 .done { color: var(--ok); background: var(--ok-bg); display: inline-block; padding: 8px 14px; border-radius: 8px; font-size: 14px; margin-top: 8px; }
 .done a { color: var(--text); }
+
+/* --- интеграции: по карточке на каждый канал --- */
+.integration { margin-top: 18px; padding: 18px 20px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; }
+.integration h2 { display: flex; align-items: center; gap: 10px; margin: 0 0 6px; }
+.integration form { margin-top: 14px; gap: 12px; }
+.integration .row { display: flex; gap: 8px; }
+.setup input[type="password"] { width: 100%; font-family: var(--mono); font-size: 13px; }
 
 /* --- вход: первый экран лендинга, только вместо слогана форма. Здесь красного много намеренно --- */
 .hero { position: fixed; inset: 0; overflow: hidden; isolation: isolate; background: #000; font-family: var(--mono); }

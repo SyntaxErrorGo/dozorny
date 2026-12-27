@@ -1,0 +1,10 @@
+title: Таблица заблокирована, dozorny видит саму базу
+story: >
+  Та же поломка, что в db-lock: долгая транзакция держит блокировку на таблице orders. dozorny запущен без конфига
+  и видит у базы блокировку AccessExclusiveLock и долгую транзакцию.
+playbooks: false  # записан без конфига: мерить тоже без плейбука
+alert: ShopSlowResponses
+expect:
+  cause_all:
+    - [таймаут, timeout, тайм-аут, вовремя, долг, блокир, отмен, завис]
+  evidence_any: ["statement timeout", "querycanceled", "блокировок", "долгая транзакция"]

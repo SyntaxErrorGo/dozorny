@@ -6,6 +6,14 @@ services:
     volumes: ["./init.sql:/docker-entrypoint-initdb.d/init.sql:ro"]
     healthcheck: {test: ["CMD", "pg_isready", "-U", "shop"], interval: 3s, retries: 20}
 
+  # Отдаёт Prometheus состояние самой базы: подключения, блокировки, долгие транзакции.
+  # Учётка стенда та же, что у базы; в бою сборщику дают отдельную учётку только на чтение.
+  postgres-exporter:
+    image: quay.io/prometheuscommunity/postgres-exporter:v0.15.0
+    environment: {DATA_SOURCE_NAME: "postgresql://shop:shop@db:5432/shop?sslmode=disable"}
+    mem_limit: 64m
+    restart: "no"
+
   shop:
     build: ./shop
     environment: {DATABASE_URL: "postgresql://app:app@db:5432/shop"}

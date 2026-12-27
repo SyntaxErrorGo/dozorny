@@ -103,6 +103,19 @@ class Worker:
         # у алерта вне Kubernetes метки namespace нет: ему подходит группа сервисов без namespace, если она есть
         return system_map.describe(system_map.home(alert.labels, alert.subject_values())) if system_map else ""
 
+    def _needs(self, alert: Alert) -> list[str]:
+        """От кого зависит сервис, о котором алерт, по карте системы. Пусто, если карты нет."""
+        system_map = links.current_map(self.store)
+        if system_map is None:
+            return []
+        home = system_map.home(alert.labels, alert.subject_values())
+        job = alert.labels.get("job")
+        found: list[str] = []
+        for c in system_map.components:
+            if c.namespace == home and (c.name in alert.subject_values() or (job and job in c.metrics_jobs)):
+                found += [d for d in c.depends_on if d not in found and ":" not in d]
+        return found[:6]
+
     def _changes(self, alert: Alert, start: datetime, end: datetime) -> list[Evidence]:
         """Что менялось у сервиса и его соседей перед алертом. Пусто, если карты нет или ничего не менялось."""
         rows = self.store.changes(changes.lookback(start), end)
@@ -178,6 +191,7 @@ class Worker:
                 related=related,
                 history=self._history(alert, investigation_id),
                 extra=lambda start, end: self._changes(alert, start, end),
+                needs=self._needs(alert),
             )
             outcome.report += f"\nРасследование №{investigation_id}"
             self.store.complete(investigation_id, outcome, self._clock())

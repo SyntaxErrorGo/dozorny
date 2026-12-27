@@ -85,7 +85,11 @@ class _Box:
         found = []
         for name in others:
             word = rf"(?<![\w.-]){re.escape(name)}(?![\w-])"
-            address = rf"(//|@){re.escape(name)}(?![\w-])|(?<![\w.-]){re.escape(name)}:\d{{2,5}}\b"
+            # В адресе вида //user:pass@host имя перед собачкой это пользователь, а не сервис: его не считаем.
+            address = (
+                rf"(//|@)(?![^/@\s]*@){re.escape(name)}(?![\w-])"
+                rf"|(?<![\w.-]){re.escape(name)}:\d{{2,5}}\b"
+            )
             for key, value in self._env:
                 if re.search(address, value) or (_ADDRESS_KEY.search(key) and re.search(word, value)):
                     found.append(name)
@@ -172,7 +176,12 @@ class DockerCollector:
                     system_map.namespaces.append(box.project)
             component.replicas = (component.replicas or 0) + 1
             if not box.running:
-                component.down += 1
+                # код 0 и остановка по сигналу это чьё-то решение. Всё остальное считаем падением.
+                crashed = box.oom or (isinstance(box.exit_code, int) and box.exit_code not in (0, 137, 143))
+                if crashed:
+                    component.down += 1
+                else:
+                    component.stopped += 1
             if box.started and box.started.isoformat() > component.started_at:
                 component.started_at = box.started.isoformat()
             if box.image and box.image not in component.images:

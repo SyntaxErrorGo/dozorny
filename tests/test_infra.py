@@ -155,3 +155,223 @@ def test_node_trouble_is_told_only_when_the_alert_or_its_pods_are_on_that_node()
     assert "Узел worker-1: не готов" in ev.text and ev.stats["problem_nodes"] == 1  # под лежит на больном узле
     (ev,) = asyncio.run(cluster(pods=[]).collect(alert(namespace="prod"), START, END))
     assert "Узлы с проблемами" not in ev.text and "problem_nodes" not in ev.stats  # без повода про узлы ни слова
+
+
+# --- соседи сервиса: база, кэш, очередь, проверки снаружи ---
+
+
+def flat(value, n=10):
+    return [value] * n
+
+
+def test_database_of_the_service_is_checked_through_the_map_and_speaks_only_when_it_is_in_trouble():
+    seen: list[str] = []
+    exporter = {"instance": "pg-exporter:9187", "job": "postgres", "server": "db:5432"}
+    answers = {
+        "pg_stat_database_numbackends": [series({}, 0.2, 0.2, 0.97, 1.0)],
+        "pg_locks_count": [series({}, 0, 0, 0, 0)],
+        "pg_up": [series(exporter, *flat(1))],
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v1/rules":
+            return httpx.Response(200, json={"data": {"groups": []}})
+        query = request.url.params["query"]
+        seen.append(query)
+        if query == "last_over_time(pg_settings_max_connections[2h])":
+            return httpx.Response(200, json={"data": {"result": [{"metric": exporter, "value": [0, "100"]}]}})
+        result = next((rows for part, rows in answers.items() if part in query), [])
+        return httpx.Response(200, json={"data": {"result": result}})
+
+    cfg = PrometheusConfig(type="prometheus", url="http://prom:9090")
+    source = PrometheusCollector(cfg, transport=httpx.MockTransport(handler))
+
+    # алерт про shop, а база db известна только по карте: она приходит служебной меткой
+    needy = alert(job="shop", __needs="db,cache")
+    (ev,) = asyncio.run(source.collect(needy, START, END))
+    # сначала слова о том, что это значит, потом цифра как подтверждение
+    assert ev.text.startswith("Postgres db: подключения к базе почти кончились, новым запросам подключиться некуда.")
+    assert "Занято подключений, доля от предела: в начале 0.2" in ev.text and ev.stats == {"series": 1}
+    assert "отвечает" not in ev.text and "блокировок" not in ev.text  # база жива, блокировок нет: молчим
+    assert any('{job="postgres",instance="pg-exporter:9187"}' in q for q in seen)
+    assert any(
+        'pg_locks_count{job="postgres",instance="pg-exporter:9187",mode="accessexclusivelock"}' in q for q in seen
+    )
+
+    seen.clear()
+    assert asyncio.run(source.collect(alert(job="billing"), START, END)) == []  # у billing базы нет: её не трогаем
+    assert not [q for q in seen if q.startswith("sum(pg_") or q.startswith("pg_up")]
+
+
+def test_every_pack_asks_valid_queries_and_keeps_quiet_on_healthy_numbers():
+    from dozorny.adapters.collect.prometheus import PACKS
+
+    healthy = {
+        "Postgres": [1, 0.2, 0, 3, 0, 0.1],
+        "Redis": [1, 0.4, 0, 0, 0.1],
+        "Kafka": [3, 10, 0],
+        "RabbitMQ": [5, 5, 0, 0],
+        "Проверка снаружи": [1, 0.2, 90, 200],
+    }
+    broken = {
+        "Postgres": [0, 0.95, 1, 120, 2, 50],
+        "Redis": [0, 0.97, 5, 3, 0.9],
+        "Kafka": [2, 50000, 4],
+        "RabbitMQ": [90000, 90000, 1, 1],
+        "Проверка снаружи": [0, 9, 3, 502],
+    }
+    for pack in PACKS:
+        assert len(pack.asks) == len(healthy[pack.name]) == len(broken[pack.name])
+        for (meaning, title, expr, worth), calm, bad in zip(
+            pack.asks, healthy[pack.name], broken[pack.name], strict=True
+        ):
+            assert "{T" in expr and expr.count("(") == expr.count(")"), expr
+            assert meaning and meaning[0].islower() and not meaning.endswith("."), meaning
+            assert not worth(flat(calm)), f"{pack.name}: {title} шумит на здоровом значении"
+            # беда это переход от здорового значения к плохому, как бывает в жизни
+            assert worth([calm] * 5 + [bad] * 5), f"{pack.name}: {title} молчит о беде"
+
+
+def test_service_watched_by_an_exporter_counts_as_monitored_on_the_map():
+    from dozorny.core.sysmap import Component
+
+    class Docker:
+        name = "docker"
+
+        async def discover(self, system_map):
+            system_map.components += [
+                Component("stand", "db", "контейнер Docker"),
+                Component("stand", "shop", "контейнер Docker"),
+            ]
+            system_map.namespaces.append("stand")
+
+    exporter = {"instance": "pg-exporter:9187", "job": "postgres", "server": "db:5432"}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/api/v1/rules":
+            return httpx.Response(200, json={"data": {"groups": []}})
+        if path == "/api/v1/targets":
+            return httpx.Response(200, json={"data": {"activeTargets": []}})
+        found = (
+            [{"metric": exporter, "value": [0, "100"]}]
+            if request.url.params["query"] == "last_over_time(pg_settings_max_connections[2h])"
+            else []
+        )
+        return httpx.Response(200, json={"data": {"result": found}})
+
+    source = PrometheusCollector(
+        PrometheusConfig(type="prometheus", url="http://p:9090"), transport=httpx.MockTransport(handler)
+    )
+    system_map = asyncio.run(discover([Docker(), source], [], START, auto=True))
+    db, shop = system_map.component("stand", "db"), system_map.component("stand", "shop")
+    assert db.metrics_jobs == ["postgres"] and db.facts == ["Postgres"] and shop.metrics_jobs == []
+
+
+def test_exporter_is_tied_to_what_it_watches_and_not_to_itself_or_to_a_user_name():
+    from dozorny.adapters.collect.docker import _Box
+    from dozorny.adapters.collect.prometheus import mentions
+
+    exporter = {"instance": "postgres-exporter:9187", "job": "postgres", "server": "db:5432"}
+    assert (
+        mentions(exporter, "db") and not mentions(exporter, "postgres-exporter") and not mentions(exporter, "postgres")
+    )
+    assert mentions({"instance": "https://shop.example.com/health", "job": "blackbox"}, "shop")  # других меток нет
+
+    # в адресе базы пользователь назван как сервис shop: связью считается только сама база
+    env = {"Config": {"Env": ["DATA_SOURCE_NAME=postgresql://shop:secret@db:5432/shop?sslmode=disable"]}}
+    box = _Box({"Names": ["/exporter"], "State": "running"}, env)
+    assert box.mentions(["db", "shop"]) == ["db"]
+
+
+# --- хосты Zabbix и остановленные контейнеры ---
+
+
+def test_zabbix_hosts_get_on_the_map_with_their_current_problems(monkeypatch):
+    from dozorny.adapters.collect.zabbix import ZabbixCollector, ZabbixConfig
+
+    monkeypatch.setenv("ZABBIX_TOKEN", "t")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        import json
+
+        body = json.loads(request.content)
+        method = body["method"]
+        if method == "apiinfo.version":
+            result = "7.0.3"
+        elif method == "host.get":
+            assert body["params"]["filter"] == {"status": "0"}
+            result = [
+                {
+                    "hostid": "10683",
+                    "host": "shop",
+                    "name": "Сервис заказов shop",
+                    "interfaces": [{"available": "1"}],
+                    "tags": [{"tag": "service", "value": "shop"}],
+                },
+                {"hostid": "10700", "host": "edge-1", "name": "edge-1", "interfaces": [{"available": "2"}], "tags": []},
+            ]
+        else:
+            result = [
+                {"description": "База db недоступна по сети", "priority": "4", "hosts": [{"hostid": "10683"}]},
+                {"description": "Сервис shop отвечает ошибками", "priority": "4", "hosts": [{"hostid": "10683"}]},
+            ]
+        return httpx.Response(200, json={"jsonrpc": "2.0", "result": result, "id": 1})
+
+    source = ZabbixCollector(ZabbixConfig(type="zabbix", url="http://zbx"), transport=httpx.MockTransport(handler))
+    system_map = asyncio.run(discover([source], [], START, auto=True))
+    shop, edge = system_map.component("серверы", "shop"), system_map.component("серверы", "edge-1")
+    assert shop.kind == "хост Zabbix" and shop.down == 0 and edge.down == 1  # до edge-1 Zabbix не достучался
+    assert shop.facts[:2] == ["Сервис заказов shop", "service: shop"]
+    assert shop.facts[2] == "проблем сейчас 2: База db недоступна по сети; Сервис shop отвечает ошибками"
+    assert "хост Zabbix; Сервис заказов shop" in system_map.describe("серверы")
+    assert asyncio.run(discover([source], ["prod"], START)).components == []  # при ручном списке не вмешивается
+
+
+def test_container_stopped_by_command_is_not_shown_as_a_crash_unless_someone_needs_it():
+    from dozorny.api import graph
+    from dozorny.core import changes
+    from dozorny.core.sysmap import Component, SystemMap
+
+    parts = [
+        Component("stand", "shop", "контейнер Docker", replicas=1, depends_on=["db"]),
+        Component("stand", "db", "контейнер Docker", replicas=1, stopped=1),
+        Component("stand", "zabbix", "контейнер Docker", replicas=1, stopped=1),
+        Component("stand", "bot", "контейнер Docker", replicas=1, down=1),
+    ]
+    now = datetime.now(UTC)
+    system_map = SystemMap(now, ["stand"], parts)
+    (group,) = graph.view(system_map, [], now)
+    state = {n["name"]: n["state"] for n in group["nodes"]}
+    # zabbix просто выключен: это не авария. db тоже выключен, но к нему ходит shop: для shop это авария
+    assert state == {"shop": "ok", "db": "down", "zabbix": "stopped", "bot": "down"}
+    assert graph.headline([group])["down"] == 2
+    assert "остановлен командой 1 из 1" in system_map.describe("stand") and "упал 1 из 1" in system_map.describe(
+        "stand"
+    )
+
+    before = SystemMap(now, ["stand"], [Component("stand", "zabbix", "контейнер Docker", replicas=1)])
+    after = SystemMap(now, ["stand"], [Component("stand", "zabbix", "контейнер Docker", replicas=1, stopped=1)])
+    assert [c.text for c in changes.diff(before, after)] == ["остановлен командой"]
+    assert [c.text for c in changes.diff(after, before)] == ["снова запущен"]
+
+
+def test_exporter_that_went_silent_is_itself_the_clue():
+    """Блокировка таблицы в Postgres вешает и сборщик метрик: о базе нет ни одной цифры, но его молчание видно."""
+    exporter = {"instance": "pg-exporter:9187", "job": "postgres", "server": "db:5432"}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v1/rules":
+            return httpx.Response(200, json={"data": {"groups": []}})
+        query = request.url.params["query"]
+        if query == "last_over_time(pg_settings_max_connections[2h])":
+            return httpx.Response(200, json={"data": {"result": [{"metric": exporter, "value": [0, "100"]}]}})
+        found = [series({}, 1, 1, 1, 0, 0, 0, 1)] if query == 'up{job="postgres",instance="pg-exporter:9187"}' else []
+        return httpx.Response(200, json={"data": {"result": found}})
+
+    source = PrometheusCollector(
+        PrometheusConfig(type="prometheus", url="http://p:9090"), transport=httpx.MockTransport(handler)
+    )
+    (ev,) = asyncio.run(source.collect(alert(job="shop", __needs="db"), START, END))
+    assert ev.text.startswith("Postgres db: сборщик метрик перестал отвечать, значит, сама система зависла")
+    assert "минимум 0" in ev.text and ev.stats == {"series": 1}

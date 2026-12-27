@@ -13,6 +13,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
 from ...core.models import Alert, Evidence
+from ...core.sysmap import HOSTS, ZABBIX_HOST_KIND, Component, SystemMap
 from ...reduce import logs
 from ...reduce.series import summarize
 
@@ -128,6 +129,60 @@ class ZabbixCollector:
             {"items": len(mine) + len(others)},
         )
         return [metrics, Evidence(self.name, "Zabbix: проблемы рядом (время в UTC)", problems, {"problems": count})]
+
+    async def discover(self, system_map: SystemMap) -> None:
+        """Хосты Zabbix на карте: что это за машина, доступна ли она и какие на ней сейчас проблемы."""
+        if not system_map.auto:
+            return
+        async with httpx.AsyncClient(timeout=self.cfg.timeout_s, transport=self._transport) as client:
+            await self._detect_auth(client)
+            hosts = await self._call(
+                client,
+                "host.get",
+                {
+                    "output": ["hostid", "host", "name"],
+                    "selectInterfaces": ["available"],
+                    "selectTags": ["tag", "value"],
+                    "filter": {"status": "0"},  # только те, за которыми Zabbix сейчас следит
+                },
+            )
+            triggers = await self._call(
+                client,
+                "trigger.get",
+                {
+                    "output": ["description", "priority"],
+                    "selectHosts": ["hostid"],
+                    "filter": {"value": 1},
+                    "monitored": True,
+                    "skipDependent": True,
+                    "sortfield": "priority",
+                    "sortorder": "DESC",
+                },
+            )
+        problems: dict[str, list[str]] = {}
+        for trigger in triggers:
+            for host in trigger.get("hosts") or []:
+                problems.setdefault(str(host.get("hostid")), []).append(str(trigger.get("description")))
+        for host in hosts:
+            name = str(host.get("host"))
+            facts = []
+            if host.get("name") and host["name"] != name:
+                facts.append(str(host["name"]))
+            facts += [f"{t['tag']}: {t['value']}" for t in host.get("tags") or [] if t.get("tag") and t.get("value")][
+                :3
+            ]
+            mine = problems.get(str(host.get("hostid")), [])
+            if mine:
+                facts.append(f"проблем сейчас {len(mine)}: " + "; ".join(mine[:2]))
+            unreachable = any(str(i.get("available")) == "2" for i in host.get("interfaces") or [])
+            known = system_map.component(HOSTS, name)
+            if known is None:
+                known = Component(HOSTS, name, ZABBIX_HOST_KIND)
+                system_map.components.append(known)
+                if HOSTS not in system_map.namespaces:
+                    system_map.namespaces.append(HOSTS)
+            known.facts += [f for f in facts if f not in known.facts]
+            known.down = max(known.down, int(unreachable))
 
     async def _trigger(self, client: httpx.AsyncClient, trigger_id: str | None) -> dict[str, Any] | None:
         if not trigger_id:

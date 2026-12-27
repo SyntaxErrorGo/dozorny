@@ -9,6 +9,7 @@ from typing import Any
 DOCKER_KIND = "контейнер Docker"
 HOST_KIND = "сервер"
 K8S_NODE_KIND = "узел Kubernetes"
+ZABBIX_HOST_KIND = "хост Zabbix"
 HOSTS = "серверы"  # группа карты, в которой лежат серверы и узлы кластера
 LOGS_ONLY = "пишет логи"  # вид сервиса, о котором известно только то, что он пишет логи
 SEEN_IN_LOGS = "замечен в логах"  # вид сервиса, о котором мониторинг не знает: его выдали чужие ошибки подключения
@@ -28,7 +29,8 @@ class Component:
     memory_limits: dict[str, str] = field(default_factory=dict)
     depends_on: list[str] = field(default_factory=list)  # на кого ссылается в настройках
     metrics_jobs: list[str] = field(default_factory=list)  # под какими job его опрашивает мониторинг
-    down: int = 0  # сколько его экземпляров не отвечает мониторингу
+    down: int = 0  # сколько его экземпляров не отвечает мониторингу или упало
+    stopped: int = 0  # сколько остановлено командой: это чьё-то решение, а не авария
     started_at: str = ""  # когда запущен в последний раз, если источник это знает
     facts: list[str] = field(default_factory=list)  # что ещё известно: ядра, память, занятость диска
     # Связи, которые dozorny заметил сам по ошибкам в логах: к кому обращается и строка, где это видно.
@@ -123,8 +125,10 @@ class SystemMap:
             if c.depends_on:
                 seen = [f"{d} (замечено в логах)" if d in c.learned else d for d in c.depends_on]
                 facts.append("обращается к " + ", ".join(seen))
+            if c.stopped:
+                facts.append(f"остановлен командой {c.stopped} из {c.replicas}")
             if c.down and c.kind == DOCKER_KIND:
-                facts.append(f"не работает {c.down} из {c.replicas}")
+                facts.append(f"упал {c.down} из {c.replicas}")
             elif c.down:
                 facts.append(f"мониторингу не отвечает {c.down} из {c.replicas}")
             if not namespace and c.metrics_jobs == [c.name]:
@@ -135,7 +139,7 @@ class SystemMap:
                 facts.append("мониторинг его не опрашивает")
             if c.memory_limits:
                 facts.append("лимит памяти " + ", ".join(f"{k} {v}" for k, v in c.memory_limits.items()))
-            if c.kind in (HOST_KIND, K8S_NODE_KIND):
+            if c.kind in (HOST_KIND, K8S_NODE_KIND, ZABBIX_HOST_KIND):
                 # у сервера нет реплик и job: про него важно железо и что с ним не так
                 facts = [c.kind, *c.facts] + ([f"не отвечает {c.down}"] if c.down else [])
             lines.append(f"- {c.name}: " + "; ".join(facts))

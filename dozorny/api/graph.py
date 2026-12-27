@@ -12,7 +12,7 @@ from typing import Any
 from urllib.parse import urlencode
 
 from ..core.models import Alert
-from ..core.sysmap import DOCKER_KIND, LOGS_ONLY, SEEN_IN_LOGS, SystemMap
+from ..core.sysmap import DOCKER_KIND, HOST_KIND, K8S_NODE_KIND, LOGS_ONLY, SEEN_IN_LOGS, ZABBIX_HOST_KIND, SystemMap
 
 # Размеры подобраны так, чтобы схема из трёх слоёв помещалась в окно шириной около 800 точек без прокрутки.
 NODE_W, NODE_H, GAP_X, GAP_Y, PAD = 196, 58, 66, 16, 22
@@ -30,12 +30,16 @@ KINDS = {
     "job в Prometheus": ("job", "Prometheus"),
     LOGS_ONLY: ("logs", "только логи"),
     SEEN_IN_LOGS: ("seen", "замечен в логах"),
+    HOST_KIND: ("host", "сервер"),
+    K8S_NODE_KIND: ("host", "узел кластера"),
+    ZABBIX_HOST_KIND: ("host", "хост Zabbix"),
 }
 # Подписи к цветам на карте: как вид называется и откуда dozorny о таком сервисе узнал.
 LEGEND = {
     "docker": ("Docker", "контейнер, о котором рассказал Docker"),
     "k8s": ("Kubernetes", "Deployment, StatefulSet или DaemonSet из кластера"),
     "job": ("Prometheus", "job, который опрашивает Prometheus"),
+    "host": ("Сервер", "машина: сервер с node_exporter, узел Kubernetes или хост из Zabbix"),
     "logs": ("Только логи", "сервис пишет логи, но больше о нём ничего не известно"),
     "seen": ("Замечен в логах", "сам не виден, но к нему кто-то обращался и получил ошибку"),
     "other": ("Другое", "вид, которого dozorny не знает"),
@@ -193,9 +197,11 @@ def _state(component: Any, mine: list[dict[str, Any]], now: datetime) -> tuple[s
         return "down", "не работает"
     if component.down:
         return "partial", f"не работает {component.down} из {component.replicas}"
+    if component.stopped and component.stopped >= (component.replicas or 1):
+        return "stopped", "остановлен командой"
     if fresh:
         return "alert", "по нему только что был алерт"
-    if component.kind == DOCKER_KIND or component.metrics_jobs:
+    if component.kind in (DOCKER_KIND, HOST_KIND, K8S_NODE_KIND, ZABBIX_HOST_KIND) or component.metrics_jobs:
         return "ok", "работает"
     return "unknown", "состояние неизвестно"  # ни Docker, ни мониторинг о нём не знают: зелёным не красим
 
@@ -250,6 +256,11 @@ def view(system_map: SystemMap, items: list[dict[str, Any]], now: datetime) -> l
                     "component": c,
                 }
             )
+        for n in nodes:
+            # Остановленный командой сервис сам по себе не беда. Но если к нему кто-то обращается,
+            # для них он так же недоступен, как упавший: на схеме это авария.
+            if n["state"] == "stopped" and n["needed_by"]:
+                n["state"], n["state_text"] = "down", "остановлен, а к нему обращаются другие"
         broken = {n["name"] for n in nodes if n["state"] in ("down", "partial")}
         for n in nodes:
             # кто из тех, к кому он обращается, сейчас не работает: авария соседа придёт сюда
@@ -258,6 +269,8 @@ def view(system_map: SystemMap, items: list[dict[str, Any]], now: datetime) -> l
                 n["label"] = "не работает"
             elif n["state"] == "partial":
                 n["label"] = n["state_text"]
+            elif n["state"] == "stopped":
+                n["label"] = "остановлен"
             elif n["state"] == "alert":
                 n["label"] = "только что был алерт"
             elif n["hit_by"]:

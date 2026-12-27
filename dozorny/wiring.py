@@ -12,12 +12,15 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
+from . import config as config_module
 from .adapters.collect import REGISTRY
 from .adapters.collect.docker import DockerAlerts
 from .adapters.intake.alertmanager import AlertmanagerIntake
 from .adapters.intake.prometheus_poll import PrometheusAlerts
 from .adapters.intake.zabbix import ZabbixIntake
 from .adapters.llm.openai_compat import OpenAICompatReasoner
+from .adapters.notify.chat import ChatWebhookNotifier, WebhookNotifier
+from .adapters.notify.email import EmailNotifier
 from .adapters.notify.file import FileNotifier
 from .adapters.notify.telegram import TelegramNotifier
 from .adapters.store.sqlite import SQLiteStore
@@ -40,6 +43,7 @@ class Deps:
     namespaces: list[str] = field(default_factory=list)
     auto_map: bool = False  # карта без списка namespace: по тому, что знает мониторинг
     feeds: list[tuple[AlertFeed, float]] = field(default_factory=list)  # откуда сами забираем алерты и как часто
+    config_notifiers: list[Notifier] = field(default_factory=list)  # каналы из конфига, без добавленных в интерфейсе
     origin: str = "file"  # откуда настройки: file, env, setup или empty
     llm_base_url: str = ""
     # Перезапускает опрос алертов и осмотр после смены источников. Ставит приложение при старте.
@@ -95,6 +99,41 @@ def build_notifiers(cfg: Config) -> list[Notifier]:
     if not notifiers:
         raise ConfigError("notify: отчёт некуда отправлять, задай reports_dir или переменные Telegram")
     return notifiers
+
+
+def build_integrations(saved: dict[str, str]) -> list[Notifier]:
+    """Каналы, заданные в интерфейсе. Неполная настройка пропускается: её ещё заполняют."""
+    found: list[Notifier] = []
+    if saved.get("telegram_token") and saved.get("telegram_chat_id"):
+        found.append(TelegramNotifier(saved["telegram_token"], saved["telegram_chat_id"]))
+    if saved.get("slack_url"):
+        found.append(ChatWebhookNotifier("slack", saved["slack_url"]))
+    if saved.get("mattermost_url"):
+        found.append(ChatWebhookNotifier("mattermost", saved["mattermost_url"]))
+    if saved.get("webhook_url"):
+        found.append(WebhookNotifier(saved["webhook_url"]))
+    if saved.get("smtp_host") and saved.get("email_to"):
+        to = [a.strip() for a in saved["email_to"].replace(";", ",").split(",") if a.strip()]
+        port = int(saved["smtp_port"]) if saved.get("smtp_port", "").isdigit() else 587
+        found.append(
+            EmailNotifier(
+                saved["smtp_host"],
+                port,
+                saved.get("email_from") or saved.get("smtp_user") or "dozorny@localhost",
+                to,
+                saved.get("smtp_user", ""),
+                saved.get("smtp_password", ""),
+                saved.get("smtp_tls") or "starttls",
+            )
+        )
+    return found
+
+
+def apply_integrations(deps: Deps) -> None:
+    """Подключает каналы из интерфейса к работающему сервису: то, что задано конфигом, плюс то, что ввели руками."""
+    from_config = [n.name for n in deps.config_notifiers]
+    extra = [n for n in build_integrations(config_module.saved_integrations()) if n.name not in from_config]
+    deps.worker.notifiers = [*deps.config_notifiers, *extra]
 
 
 def build_playbooks(cfg: Config) -> list[models.Playbook]:
@@ -212,7 +251,7 @@ def build(cfg: Config, *, open_store: bool = True) -> Deps:
         group_by=cfg.grouping.by,
         group_join=timedelta(seconds=cfg.grouping.join_s),
     )
-    return Deps(
+    deps = Deps(
         intakes={"alertmanager": AlertmanagerIntake(), "zabbix": ZabbixIntake()},
         worker=worker,
         token=token,
@@ -222,4 +261,8 @@ def build(cfg: Config, *, open_store: bool = True) -> Deps:
         feeds=build_feeds(cfg),
         origin=cfg.origin,
         llm_base_url=cfg.llm.base_url,
+        config_notifiers=list(notifiers),
     )
+    if open_store:
+        apply_integrations(deps)
+    return deps

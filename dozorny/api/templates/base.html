@@ -17,6 +17,7 @@
       <a href="/" {% if nav == "feed" %}aria-current="page"{% endif %}>Расследования</a>
       <a href="/map" {% if nav == "map" %}aria-current="page"{% endif %}>Карта системы</a>
       <a href="/setup" {% if nav == "setup" %}aria-current="page"{% endif %}>Подключение</a>
+      <a href="/integrations" {% if nav == "integrations" %}aria-current="page"{% endif %}>Интеграции</a>
     </nav>
     {% if auth %}
     <form method="post" action="/logout"><button class="quiet" type="submit">Выйти</button></form>
