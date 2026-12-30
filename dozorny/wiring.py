@@ -6,7 +6,7 @@ import logging
 import os
 import secrets
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -27,6 +27,7 @@ from .adapters.store.sqlite import SQLiteStore
 from .config import Config, ConfigError, explain
 from .core import changes, models
 from .core.discovery import discover
+from .core.oncall import Policy
 from .core.sysmap import SystemMap
 from .core.worker import Worker
 from .ports import AlertFeed, Collector, Discoverer, Intake, Notifier
@@ -44,6 +45,8 @@ class Deps:
     auto_map: bool = False  # карта без списка namespace: по тому, что знает мониторинг
     feeds: list[tuple[AlertFeed, float]] = field(default_factory=list)  # откуда сами забираем алерты и как часто
     config_notifiers: list[Notifier] = field(default_factory=list)  # каналы из конфига, без добавленных в интерфейсе
+    oncall: Policy = field(default_factory=Policy)  # когда и сколько раз напоминать о невзятом расследовании
+    config_oncall: Policy = field(default_factory=Policy)  # то же, как задано конфигом
     origin: str = "file"  # откуда настройки: file, env, setup или empty
     llm_base_url: str = ""
     # Перезапускает опрос алертов и осмотр после смены источников. Ставит приложение при старте.
@@ -95,7 +98,8 @@ def build_notifiers(cfg: Config) -> list[Notifier]:
     token = os.environ.get(cfg.notify.telegram.token_env, "")
     chat_id = os.environ.get(cfg.notify.telegram.chat_id_env, "")
     if token and chat_id:
-        notifiers.append(TelegramNotifier(token, chat_id))
+        escalation = os.environ.get(cfg.notify.telegram.escalation_chat_id_env, "")
+        notifiers.append(TelegramNotifier(token, chat_id, escalation_chat_id=escalation))
     if not notifiers:
         raise ConfigError("notify: отчёт некуда отправлять, задай reports_dir или переменные Telegram")
     return notifiers
@@ -105,7 +109,10 @@ def build_integrations(saved: dict[str, str]) -> list[Notifier]:
     """Каналы, заданные в интерфейсе. Неполная настройка пропускается: её ещё заполняют."""
     found: list[Notifier] = []
     if saved.get("telegram_token") and saved.get("telegram_chat_id"):
-        found.append(TelegramNotifier(saved["telegram_token"], saved["telegram_chat_id"]))
+        escalation = saved.get("telegram_escalation_chat_id", "")
+        found.append(
+            TelegramNotifier(saved["telegram_token"], saved["telegram_chat_id"], escalation_chat_id=escalation)
+        )
     if saved.get("slack_url"):
         found.append(ChatWebhookNotifier("slack", saved["slack_url"]))
     if saved.get("mattermost_url"):
@@ -134,6 +141,13 @@ def apply_integrations(deps: Deps) -> None:
     from_config = [n.name for n in deps.config_notifiers]
     extra = [n for n in build_integrations(config_module.saved_integrations()) if n.name not in from_config]
     deps.worker.notifiers = [*deps.config_notifiers, *extra]
+    # Срок до напоминания со страницы интеграций действует, только когда сам Telegram подключён там же:
+    # иначе решает конфиг.
+    minutes = config_module.saved_integrations().get("telegram_remind_min", "")
+    if "telegram" not in from_config and minutes.isdigit():
+        deps.oncall = replace(deps.config_oncall, remind_after=timedelta(minutes=int(minutes)))
+    else:
+        deps.oncall = deps.config_oncall
 
 
 def build_playbooks(cfg: Config) -> list[models.Playbook]:
@@ -230,6 +244,11 @@ def reconfigure(deps: Deps, cfg: Config) -> None:
     deps.llm_base_url = cfg.llm.base_url
 
 
+def _oncall(cfg: Config) -> Policy:
+    rule = cfg.notify.oncall
+    return Policy(remind_after=timedelta(minutes=rule.remind_after_min), max_reminders=rule.max_reminders)
+
+
 def build(cfg: Config, *, open_store: bool = True) -> Deps:
     """open_store=False нужен для check-config: проверить конфиг, не создавая файл базы."""
     token = resolve_token(cfg, create=open_store)
@@ -262,6 +281,8 @@ def build(cfg: Config, *, open_store: bool = True) -> Deps:
         origin=cfg.origin,
         llm_base_url=cfg.llm.base_url,
         config_notifiers=list(notifiers),
+        oncall=_oncall(cfg),
+        config_oncall=_oncall(cfg),
     )
     if open_store:
         apply_integrations(deps)

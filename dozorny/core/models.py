@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from string import Template
+from typing import Any
 
 
 @dataclass(frozen=True)
@@ -148,3 +149,21 @@ class Outcome:
     # Что ушло в модель и что она ответила, оба текста после маскирования. Без них не понять, почему вывод такой.
     prompt: str = ""
     answer: str = ""
+
+
+@dataclass(frozen=True)
+class Press:
+    """Кто-то нажал «Взял» в канале."""
+
+    investigation_id: int
+    who: str
+    ref: Any = None  # что нужно самому каналу, чтобы ответить именно на это нажатие
+
+
+@dataclass(frozen=True)
+class Waiting:
+    """Расследование, отчёт по которому ушёл дежурным, но его никто не взял."""
+
+    investigation_id: int
+    title: str
+    minutes: int

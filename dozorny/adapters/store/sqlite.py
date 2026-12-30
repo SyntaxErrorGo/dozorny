@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Sequence
 from dataclasses import asdict
 from datetime import datetime, timedelta
 from importlib import resources
@@ -319,7 +320,7 @@ class SQLiteStore:
     def recent(self, limit: int) -> list[dict[str, Any]]:
         rows = self._db.execute(
             "SELECT i.id, i.alert_name, i.alert_json, i.status, i.result, i.created_at, i.finished_at, i.model, "
-            "i.playbook, i.merged_into, r.diagnosis_json, "
+            "i.playbook, i.merged_into, i.paged_at, i.ack_by, i.ack_at, i.resolved_at, r.diagnosis_json, "
             "(SELECT verdict FROM feedback f WHERE f.investigation_id = i.id ORDER BY f.id DESC LIMIT 1) AS verdict "
             "FROM investigations i LEFT JOIN reports r ON r.investigation_id = i.id ORDER BY i.id DESC LIMIT ?",
             (limit,),
@@ -385,3 +386,60 @@ class SQLiteStore:
             (investigation_id, verdict, comment, author, _iso(now)),
         )
         return True
+
+    # --- дежурство ---
+
+    def mark_paged(self, investigation_id: int, now: datetime) -> None:
+        self._db.execute(
+            "UPDATE investigations SET paged_at = ? WHERE id = ? AND paged_at IS NULL", (_iso(now), investigation_id)
+        )
+
+    def acknowledge(self, investigation_id: int, who: str, via: str, now: datetime) -> dict[str, Any] | None:
+        # условие в самом UPDATE: из двух одновременных нажатий запишется ровно одно
+        changed = self._db.execute(
+            "UPDATE investigations SET ack_by = ?, ack_at = ?, ack_via = ? WHERE id = ? AND ack_at IS NULL",
+            (who, _iso(now), via, investigation_id),
+        ).rowcount
+        row = self._db.execute(
+            "SELECT alert_name, ack_by, ack_at, ack_via FROM investigations WHERE id = ?", (investigation_id,)
+        ).fetchone()
+        if row is None:
+            return None
+        return {
+            "alert_name": row["alert_name"],
+            "by": row["ack_by"],
+            "at": row["ack_at"],
+            "via": row["ack_via"],
+            "fresh": changed == 1,
+        }
+
+    def untaken(self, limit: int = 50) -> list[dict[str, Any]]:
+        rows = self._db.execute(
+            "SELECT i.id, i.alert_name, i.paged_at, i.reminders, r.diagnosis_json FROM investigations i "
+            "LEFT JOIN reports r ON r.investigation_id = i.id "
+            "WHERE i.paged_at IS NOT NULL AND i.ack_at IS NULL AND i.resolved_at IS NULL "
+            "ORDER BY i.paged_at LIMIT ?",
+            (limit,),
+        )
+        items = []
+        for row in rows:
+            item = dict(row)
+            item["cause"] = (json.loads(item.pop("diagnosis_json") or "null") or {}).get("cause")
+            items.append(item)
+        return items
+
+    def note_reminders(self, investigation_ids: Sequence[int], now: datetime) -> None:
+        for investigation_id in investigation_ids:
+            self._db.execute(
+                "UPDATE investigations SET reminders = reminders + 1, reminded_at = ? WHERE id = ?",
+                (_iso(now), investigation_id),
+            )
+
+    def settle(self, fingerprint: str, now: datetime) -> int:
+        # Отмечаем те расследования по этому алерту, о которых напоминают или ещё напомнят: отчёт ушёл дежурным
+        # либо разбор пока в очереди. Старые законченные не трогаем, им это время приписывать незачем.
+        return self._db.execute(
+            "UPDATE investigations SET resolved_at = ? WHERE fingerprint = ? AND resolved_at IS NULL "
+            "AND (paged_at IS NOT NULL OR status IN ('queued', 'running'))",
+            (_iso(now), fingerprint),
+        ).rowcount

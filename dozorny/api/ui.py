@@ -12,7 +12,7 @@ import hmac
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, quote, unquote
 
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
@@ -20,7 +20,7 @@ from fastapi.staticfiles import StaticFiles
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 from .. import config, wiring
-from ..core import changes, links
+from ..core import changes, links, oncall
 from ..core.incident import times_word
 from ..wiring import Deps
 from . import graph, probe
@@ -102,13 +102,17 @@ def _subject(labels: dict[str, str]) -> str:
     return next((labels[k] for k in SUBJECT_LABELS if labels.get(k)), "")
 
 
+NAME_COOKIE = "dozorny_name"
+ACK_VIA = {"telegram": "в Telegram", "web": "в интерфейсе", "api": "через API"}
 TEST_MESSAGE = "dozorny может писать сюда. Это проверочное сообщение, оно отправлено со страницы интеграций."
 # Куда можно слать разбор из интерфейса: название и пояснение, где взять то, что нужно ввести.
 INTEGRATIONS = {
     "telegram": (
         "Telegram",
         "Создай бота у @BotFather, он выдаст токен. Добавь бота в чат и впиши номер чата: "
-        "для группы он начинается с минуса.",
+        "для группы он начинается с минуса. Под каждым разбором будет кнопка «Взял». Если её никто не нажал, "
+        "dozorny напомнит в тот же чат, а со второго напоминания ещё и в чат старших, если он задан. "
+        "Бот нужен отдельный: если его обновления забирает другая программа, кнопка не заработает.",
     ),
     "slack": (
         "Slack",
@@ -128,8 +132,12 @@ def _integration_problem(kind: str, values: dict[str, str]) -> str:
     if kind == "telegram":
         if not values.get("telegram_token") or not values.get("telegram_chat_id"):
             return "Нужны и токен бота, и номер чата."
-        if not values["telegram_chat_id"].lstrip("-@").replace("_", "").isalnum():
-            return "Номер чата это число, для группы с минусом в начале, или имя канала с собачкой."
+        for key in ("telegram_chat_id", "telegram_escalation_chat_id"):
+            if values.get(key) and not values[key].lstrip("-@").replace("_", "").isalnum():
+                return "Номер чата это число, для группы с минусом в начале, или имя канала с собачкой."
+        minutes = values.get("telegram_remind_min", "")
+        if minutes and not (minutes.isdigit() and int(minutes) <= 1440):
+            return "Через сколько минут напоминать: целое число от 0 до 1440. Ноль значит не напоминать."
     if kind in ("slack", "mattermost", "webhook"):
         url = values.get(f"{kind}_url", "")
         if not _is_url(url):
@@ -404,6 +412,7 @@ def _decorate(item: dict[str, Any]) -> None:
     item["severity"] = _severity(item["labels"])
     item["subject"] = _subject(item["labels"])
     item["state"] = _state(item)[0]
+    item["duty"] = _duty(item)
     item["glyph"], item["glyph_class"], item["glyph_title"] = _glyph(item)
     item["quotes"] = _quotes(item["quotes_verified"], item["quotes_total"])
     item["took"] = _took(_between(item["created_at"], item["finished_at"])) if item["finished_at"] else ""
@@ -464,6 +473,7 @@ def _feed(
 
 FILTERS = {
     "": "Все",
+    "untaken": "Никто не взял",
     "silent": "Без вывода",
     "doubt": "Есть сомнения",
     "unrated": "Не оценены",
@@ -471,7 +481,16 @@ FILTERS = {
 }
 
 
+def _duty(item: dict[str, Any]) -> str:
+    """Кто занимается расследованием: taken, waiting (отчёт ушёл дежурным, никто не взял) или пусто."""
+    if item.get("ack_by"):
+        return "taken"
+    return "waiting" if item.get("paged_at") and not item.get("resolved_at") else ""
+
+
 def _matches(item: dict[str, Any], show: str) -> bool:
+    if show == "untaken":
+        return _duty(item) == "waiting"
     if show == "silent":
         return item["status"] == "done" and not item["merged_into"] and not item["cause"]
     if show == "doubt":
@@ -711,6 +730,8 @@ def mount_ui(app: FastAPI, deps: Deps) -> None:
         item["verdict"] = item["feedback"][-1]["verdict"] if item["feedback"] else None
         item["title"] = _title(item["alert_name"], item["alert"].get("annotations") or {})
         item["severity"] = _severity(item["alert"]["labels"])
+        item["duty"] = _duty(item)
+        item["ack_where"] = ACK_VIA.get(item.get("ack_via") or "", "")
         # Прошлые случаи читаются при каждом открытии: оценки дежурных к ним могли появиться позже.
         now = datetime.now(UTC)
         total, cases = store.history(item["fingerprint"], investigation_id, now - timedelta(days=HISTORY_DAYS), 5)
@@ -730,7 +751,22 @@ def mount_ui(app: FastAPI, deps: Deps) -> None:
             past=cases,
             past_days=HISTORY_DAYS,
             past_word=times_word(total),
+            # имя из прошлого раза: в интерфейсе нет учёток, а вводить его на каждый алерт незачем
+            my_name=unquote(request.cookies.get(NAME_COOKIE, ""))[: oncall.NAME_LIMIT],
         )
+
+    @app.post("/investigations/{investigation_id}/ack", include_in_schema=False)
+    async def take(investigation_id: int, request: Request) -> Response:
+        if not signed_in(request):
+            return to("/login")
+        form = parse_qs((await request.body()).decode(errors="replace"))
+        who = oncall.clean_name((form.get("who") or [""])[0])
+        response = to(f"/investigations/{investigation_id}")
+        if who:
+            pagers = oncall.pagers_of(deps.worker.notifiers)
+            await oncall.take_here(store, pagers, investigation_id, who, "web", datetime.now(UTC))
+            response.set_cookie(NAME_COOKIE, quote(who), max_age=365 * 86400, httponly=True, samesite="strict")
+        return response
 
     @app.post("/investigations/{investigation_id}/feedback", include_in_schema=False)
     async def rate(investigation_id: int, request: Request) -> Response:

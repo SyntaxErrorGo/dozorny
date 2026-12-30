@@ -16,6 +16,20 @@
       <span>Сработал <time datetime="{{ item.alert.starts_at }}" data-when>{{ item.alert.starts_at | stamp }} UTC</time></span>
       {% if place %}<span>сервис <a href="{{ place.node.href }}">{{ place.node.name }}</a></span>{% endif %}
     </p>
+    {% if done %}
+    {# Кто занимается: чтобы двое не чинили одно и то же, а третий не думал, что уже чинят #}
+    {% if item.ack_by %}
+    <p class="duty taken"><strong>Взял {{ item.ack_by }}</strong>
+      <time datetime="{{ item.ack_at }}" data-when>{{ item.ack_at | stamp }} UTC</time>{% if item.ack_where %}<span>{{ item.ack_where }}</span>{% endif %}
+    </p>
+    {% else %}
+    <form class="duty take" method="post" action="/investigations/{{ item.id }}/ack">
+      <span class="ask">{% if item.resolved_at %}Алерт погас сам, его никто не брал{% elif item.duty == "waiting" %}Никто не взял{% else %}Этим кто-то занимается?{% endif %}</span>
+      <input type="text" name="who" maxlength="60" required placeholder="Твоё имя" value="{{ my_name }}" aria-label="Твоё имя" autocomplete="name">
+      <button type="submit">Взял</button>
+    </form>
+    {% endif %}
+    {% endif %}
     {% if item.merged %}
     <p class="note">Вместе с ним загорелись и разобраны здесь же:
       {% for m in item.merged %}<a href="/investigations/{{ m.id }}">{{ m.alert_name }}</a>{% if not loop.last %}, {% endif %}{% endfor %}.

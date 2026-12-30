@@ -10,7 +10,7 @@ from datetime import UTC, datetime, timedelta
 
 from prometheus_client import Counter
 
-from ..ports import Collector, Notifier, Reasoner, Store
+from ..ports import Collector, Notifier, Pager, Reasoner, Store
 from ..redact import redact
 from . import changes, links
 from .incident import PastCase, group_key, history_lines, late_note
@@ -95,7 +95,14 @@ class Worker:
         else:
             reason = "он уже погас" if decision == "resolved" else "такой же недавно разбирали"
             log.info("алерт %s пропущен: %s", alert.name, reason)
+            if decision == "resolved":
+                self.settle(alert.fingerprint)
         return decision
+
+    def settle(self, fingerprint: str) -> None:
+        """Алерт погас сам. Если его расследование никто не взял, напоминать о нём больше незачем."""
+        if self.store.settle(fingerprint, self._clock()):
+            log.info("алерт %s погас, напоминаний о нём не будет", fingerprint)
 
     def _system_context(self, alert: Alert) -> str:
         """Описание namespace алерта из последней карты системы. Пусто, если осмотра ещё не было."""
@@ -160,6 +167,19 @@ class Worker:
             NOTIFY_ERRORS.labels(notifier.name).inc()
             log.error("канал %s не доставил отчёт: %s", notifier.name, exc)
 
+    async def _page(self, notifier: Notifier, investigation_id: int, title: str, text: str) -> bool:
+        """Доставляет отчёт. Канал, где можно ответить «взял», получает его с кнопкой: тогда возвращается правда."""
+        if not isinstance(notifier, Pager):
+            await self._notify(notifier, title, text)
+            return False
+        try:
+            await notifier.page(investigation_id, title, text)
+        except Exception as exc:
+            NOTIFY_ERRORS.labels(notifier.name).inc()
+            log.error("канал %s не доставил отчёт: %s", notifier.name, exc)
+            return False
+        return True
+
     async def _announce_late(self, late_id: int, alert: Alert, leader_id: int) -> None:
         """Опоздавший алерт: вместо второго разбора короткое сообщение со ссылкой на первый."""
         leader = self.store.get(leader_id)
@@ -218,7 +238,12 @@ class Worker:
             log.exception("расследование №%s (%s) упало", investigation_id, alert.name)
             self.store.fail(investigation_id, f"{type(exc).__name__}: {exc}", self._clock())
             return True
-        await asyncio.gather(*(self._notify(n, alert.name, outcome.report) for n in self.notifiers))
+        paged = await asyncio.gather(
+            *(self._page(n, investigation_id, alert.name, outcome.report) for n in self.notifiers)
+        )
+        if any(paged):
+            # с этого момента идёт отсчёт: не взял никто, напомним
+            self.store.mark_paged(investigation_id, self._clock())
         log.info("шаг 7/7 расследование №%s закончено, итог: %s", investigation_id, outcome.result)
         return True
 

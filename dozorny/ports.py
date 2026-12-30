@@ -6,10 +6,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime, timedelta
-from typing import Any, Protocol
+from typing import Any, Protocol, runtime_checkable
 
-from .core.models import Alert, Answer, Evidence, Outcome, Redacted
+from .core.models import Alert, Answer, Evidence, Outcome, Press, Redacted, Waiting
 from .core.sysmap import SystemMap
 
 
@@ -59,6 +60,35 @@ class Notifier(Protocol):
     name: str
 
     async def send(self, title: str, text: str) -> None: ...
+
+
+@runtime_checkable
+class Pager(Protocol):
+    """Канал, в котором дежурный может ответить «взял». Отчёт уходит туда с кнопкой, нажатия канал забирает сам."""
+
+    name: str
+
+    async def send(self, title: str, text: str) -> None: ...
+
+    async def page(self, investigation_id: int, title: str, text: str) -> None:
+        """Отчёт с кнопкой «Взял»."""
+        ...
+
+    async def presses(self) -> list[Press]:
+        """Ждёт нажатий и возвращает их. Может ждать долго: это и есть опрос канала."""
+        ...
+
+    async def answer(self, press: Press, popup: str, by: str = "", announce: str = "") -> None:
+        """Отвечает на нажатие: popup видит нажавший, by встаёт на место кнопки, announce уходит в чат всем."""
+        ...
+
+    async def taken(self, investigation_id: int, title: str, who: str) -> None:
+        """Сообщает в канал, что расследование взяли в другом месте, например в интерфейсе."""
+        ...
+
+    async def remind(self, waiting: Sequence[Waiting], escalate: bool) -> None:
+        """Напоминает о расследованиях, которые никто не взял. escalate: напоминали уже не раз, зовём старших."""
+        ...
 
 
 class Store(Protocol):
@@ -132,4 +162,25 @@ class Store(Protocol):
 
     def changes(self, since: datetime, until: datetime | None = None, limit: int = 200) -> list[dict[str, Any]]:
         """Изменения за промежуток, от старых к новым."""
+        ...
+
+    def mark_paged(self, investigation_id: int, now: datetime) -> None:
+        """Отчёт ушёл дежурным с кнопкой «Взял»: с этого момента идёт отсчёт до напоминания."""
+        ...
+
+    def acknowledge(self, investigation_id: int, who: str, via: str, now: datetime) -> dict[str, Any] | None:
+        """Отмечает, кто взял расследование. Первый остаётся первым.
+
+        Возвращает by, at, via, alert_name и fresh: правда, если взял именно этот вызов. None, если расследования нет.
+        """
+        ...
+
+    def untaken(self, limit: int = 50) -> list[dict[str, Any]]:
+        """Расследования, которые ушли дежурным, но их никто не взял, а алерт не погас. От старых к новым."""
+        ...
+
+    def note_reminders(self, investigation_ids: Sequence[int], now: datetime) -> None: ...
+
+    def settle(self, fingerprint: str, now: datetime) -> int:
+        """Алерт погас: о расследованиях по нему больше не напоминаем. Возвращает, сколько отмечено."""
         ...

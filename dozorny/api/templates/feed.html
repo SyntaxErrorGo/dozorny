@@ -55,6 +55,8 @@
           <span class="badges">
             {% if i.severity.name %}<span class="badge s-{{ i.severity.rank }}" title="Важность из мониторинга: {{ i.severity.raw }}">{{ i.severity.name }}</span>{% endif %}
             <span class="badge b-{{ i.glyph_class }}" title="{{ i.glyph_title }}">{{ i.glyph }}</span>
+            {% if i.duty == "taken" %}<span class="badge b-none" title="Этим расследованием уже занимаются">Взял: {{ i.ack_by }}</span>
+            {% elif i.duty == "waiting" %}<span class="badge b-doubt" title="Отчёт ушёл дежурным, кнопку «Взял» никто не нажал">Никто не взял</span>{% endif %}
           </span>
           <time datetime="{{ i.created_at }}" data-when>{{ i.created_at | stamp }} UTC</time>
         </span>

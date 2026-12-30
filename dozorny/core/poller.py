@@ -21,20 +21,25 @@ async def poll_once(feed: AlertFeed, worker: Worker, offered: set[tuple[str, dat
     taken = 0
     firing = await feed.firing()
     for alert in firing:
+        key = (alert.fingerprint, alert.starts_at)
+        if offered is not None:
+            if key in offered:
+                continue
+            offered.add(key)  # запоминаем всё, что горит: по этому же списку видно, что алерт погас
         # Алерт горит долго, а опрос идёт часто. Берём его один раз: пока по нему нет расследования,
         # начатого после того, как он загорелся. Правило переживает перезапуск, память для него не нужна.
         seen = worker.store.last_seen(alert.fingerprint)
         if seen is not None and seen >= alert.starts_at:
             continue
-        key = (alert.fingerprint, alert.starts_at)
-        if offered is not None:
-            if key in offered:
-                continue
-            offered.add(key)
         if worker.submit(alert) in ("accepted", "joined"):
             taken += 1
     if offered is not None:
-        offered &= {(a.fingerprint, a.starts_at) for a in firing}  # погасшие забываем
+        still = {(a.fingerprint, a.starts_at) for a in firing}
+        # Источник, который опрашивают, не присылает «погас», как вебхук. Погасшим считаем алерт,
+        # которого больше нет в ответе: о нём перестают напоминать и забывают.
+        for fingerprint in {f for f, _ in offered - still} - {f for f, _ in still}:
+            worker.settle(fingerprint)
+        offered &= still
     return taken
 
 

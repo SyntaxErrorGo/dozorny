@@ -14,7 +14,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, generate_latest
 from pydantic import BaseModel, Field
 
-from ..core import links
+from ..core import links, oncall
 from ..core.poller import poll_forever
 from ..wiring import Deps
 from .ui import mount_ui
@@ -23,6 +23,10 @@ log = logging.getLogger("dozorny")
 
 WEBHOOKS = Counter("dozorny_webhook_alerts_total", "Алерты из вебхука", ["intake", "decision"])
 DENIED = Counter("dozorny_auth_denied_total", "Запросы без верного секрета")
+
+
+class AckIn(BaseModel):
+    who: str = Field(min_length=1, max_length=100)
 
 
 class FeedbackIn(BaseModel):
@@ -58,6 +62,16 @@ def create_app(deps: Deps) -> FastAPI:
     def start_background() -> None:
         background.append(asyncio.create_task(_survey()))  # осмотр при старте не задерживает приём алертов
         background.extend(asyncio.create_task(poll_forever(feed, worker, every)) for feed, every in deps.feeds)
+        # Дежурство: слушаем кнопку «Взял» и напоминаем о невзятом. Каналы и сроки читаются на каждом круге,
+        # потому что их меняют на странице интеграций, не перезапуская сервис.
+        background.append(asyncio.create_task(oncall.listen_forever(worker.store, pagers, _now)))
+        background.append(asyncio.create_task(oncall.remind_forever(worker.store, pagers, lambda: deps.oncall, _now)))
+
+    def pagers() -> list[Any]:
+        return oncall.pagers_of(worker.notifiers)
+
+    def _now() -> datetime:
+        return datetime.now(UTC)
 
     async def stop_background() -> None:
         for job in background:
@@ -123,6 +137,14 @@ def create_app(deps: Deps) -> FastAPI:
         if not worker.store.add_feedback(investigation_id, body.verdict, body.comment, body.author, datetime.now(UTC)):
             raise HTTPException(404, "такого расследования нет")
         return {"status": "saved"}
+
+    @app.post("/api/investigations/{investigation_id}/ack", dependencies=[Depends(auth)])
+    async def ack(investigation_id: int, body: AckIn) -> dict[str, Any]:
+        """Отметить, что расследование взято. Первый остаётся первым: повторный вызов вернёт того, кто успел раньше."""
+        taken = await oncall.take_here(worker.store, pagers(), investigation_id, body.who, "api", _now())
+        if taken is None:
+            raise HTTPException(404, "такого расследования нет или имя пустое")
+        return {"by": taken["by"], "at": taken["at"], "via": taken["via"], "fresh": taken["fresh"]}
 
     @app.get("/api/map", dependencies=[Depends(auth)])
     async def system_map() -> dict[str, Any]:

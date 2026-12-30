@@ -195,6 +195,10 @@ details > pre { margin-bottom: 16px; }
 .alert .when a { color: var(--text); }
 .alert .note { margin: 10px 0 0; font-size: 14px; color: var(--soft); max-width: 80ch; }
 .alert .note a { color: var(--text); }
+.alert .duty { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 14px 0 0; font-size: 14px; color: var(--soft); }
+.alert .duty.taken strong { color: var(--text); font-weight: 600; }
+.alert .take .ask { color: var(--text); font-weight: 600; }
+.alert .take input[type="text"] { flex: 0 1 200px; }
 
 .case { display: grid; grid-template-columns: minmax(0, 1fr) 320px; grid-template-rows: repeat(7, auto) 1fr; column-gap: 32px; margin-top: 22px; }
 .case > * { grid-column: 1; min-width: 0; }

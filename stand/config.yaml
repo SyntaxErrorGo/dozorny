@@ -116,3 +116,9 @@ notify:
   telegram:
     token_env: TELEGRAM_TOKEN
     chat_id_env: TELEGRAM_CHAT_ID
+    # Чат старших. Туда уходит второе и следующие напоминания, если расследование никто не взял. Можно не задавать.
+    escalation_chat_id_env: TELEGRAM_ESCALATION_CHAT_ID
+  # Под отчётом в Telegram стоит кнопка «Взял». Пока её никто не нажал, dozorny напоминает.
+  oncall:
+    remind_after_min: 10   # через сколько минут напомнить и сколько ждать между напоминаниями. 0: не напоминать
+    max_reminders: 3       # после стольких напоминаний замолкает

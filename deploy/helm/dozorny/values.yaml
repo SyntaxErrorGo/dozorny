@@ -5,7 +5,7 @@ image:
 
 # Секрет создаётся заранее и в чарте не хранится:
 #   kubectl -n <namespace> create secret generic dozorny --from-literal=DOZORNY_TOKEN=$(openssl rand -hex 32)
-# Обязательный ключ: DOZORNY_TOKEN. Необязательные: TELEGRAM_TOKEN, TELEGRAM_CHAT_ID, LLM_API_KEY.
+# Обязательный ключ: DOZORNY_TOKEN. Необязательные: TELEGRAM_TOKEN, TELEGRAM_CHAT_ID, TELEGRAM_ESCALATION_CHAT_ID, LLM_API_KEY.
 existingSecret: dozorny
 
 # Конфиг dozorny целиком, тот же формат, что в config.example.yaml.

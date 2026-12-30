@@ -36,11 +36,21 @@ class Window(_Strict):
 class Telegram(_Strict):
     token_env: str = "TELEGRAM_TOKEN"
     chat_id_env: str = "TELEGRAM_CHAT_ID"
+    # Чат старших: туда уходит второе и следующие напоминания, если расследование никто не взял. Можно не задавать.
+    escalation_chat_id_env: str = "TELEGRAM_ESCALATION_CHAT_ID"
+
+
+class Oncall(_Strict):
+    """Что делать, пока расследование никто не взял. Работает в каналах, где есть кнопка «Взял»: сейчас это Telegram."""
+
+    remind_after_min: float = Field(default=10, ge=0)  # ноль: не напоминать
+    max_reminders: int = Field(default=3, ge=0, le=20)
 
 
 class Notify(_Strict):
     reports_dir: str | None = "reports"
     telegram: Telegram = Telegram()
+    oncall: Oncall = Oncall()
 
 
 class Poll(_Strict):
@@ -159,7 +169,7 @@ DEFAULT_LLM = {"base_url": "http://localhost:11434/v1", "model": "qwen2.5:3b"}
 # потому что здесь секреты: токен бота, адреса вебхуков, пароль почты. Файл закрыт для всех, кроме владельца.
 INTEGRATIONS_PATH = Path("data") / "integrations.json"
 INTEGRATION_FIELDS = {
-    "telegram": ("telegram_token", "telegram_chat_id"),
+    "telegram": ("telegram_token", "telegram_chat_id", "telegram_escalation_chat_id", "telegram_remind_min"),
     "slack": ("slack_url",),
     "mattermost": ("mattermost_url",),
     "webhook": ("webhook_url",),
