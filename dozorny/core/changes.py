@@ -17,6 +17,10 @@ from .sysmap import LOGS_ONLY, SEEN_IN_LOGS, Component, SystemMap
 SOURCE = "dozorny"
 TITLE = "Что менялось в системе перед алертом (время в UTC)"
 MAX_LINES = 6  # модель маленькая: ей нужны два-три изменения рядом с аварией, а не вся хроника
+# Если прошлый снимок старше этого, dozorny какое-то время не смотрел за системой: был выключен или источник молчал.
+# Что случилось в этом промежутке, он видит, а когда именно, не знает. Обычный осмотр идёт раз в две минуты,
+# пять минут это уже два пропущенных подряд.
+BLIND_AFTER = timedelta(minutes=5)
 
 
 @dataclass(frozen=True)
@@ -27,12 +31,12 @@ class Change:
     text: str
 
 
-def _when(component: Component, fallback: datetime) -> datetime:
-    """Когда сервис запустился в последний раз. Точнее, чем время осмотра, если источник его сообщил."""
+def _when(component: Component) -> datetime | None:
+    """Когда сервис запустился в последний раз, если источник это сообщил. Точнее, чем время осмотра."""
     try:
-        return datetime.fromisoformat(component.started_at) if component.started_at else fallback
+        return datetime.fromisoformat(component.started_at) if component.started_at else None
     except ValueError:
-        return fallback
+        return None
 
 
 def _limits(limits: dict[str, str]) -> str:
@@ -46,17 +50,22 @@ def diff(old: SystemMap, new: SystemMap) -> list[Change]:
     after = {(c.namespace, c.name): c for c in new.components if c.kind not in skip}
     now = new.discovered_at
     found: list[Change] = []
+    # После перерыва в осмотрах время изменения известно, только если его сообщил сам источник.
+    # Иначе в журнале стояло бы «остановлен в 11:00», хотя остановили позавчера, а в 11:00 включили dozorny.
+    blind = ""
+    if now - old.discovered_at > BLIND_AFTER:
+        blind = f" (когда именно, неизвестно: dozorny не смотрел за системой с {old.discovered_at:%d.%m %H:%M})"
 
-    def note(key: tuple[str, str], text: str, at: datetime = now) -> None:
-        found.append(Change(at, key[0], key[1], text))
+    def note(key: tuple[str, str], text: str, at: datetime | None = None) -> None:
+        found.append(Change(at or now, key[0], key[1], text if at else text + blind))
 
     for key in after.keys() - before.keys():
-        note(key, f"появился ({after[key].kind})", _when(after[key], now))
+        note(key, f"появился ({after[key].kind})", _when(after[key]))
     for key in before.keys() - after.keys():
         note(key, "пропал: источники его больше не видят")
     for key in before.keys() & after.keys():
         was, became = before[key], after[key]
-        started = _when(became, now)
+        started = _when(became)
         if sorted(was.images) != sorted(became.images) and (was.images or became.images):
             note(
                 key, f"сменился образ: {', '.join(was.images) or 'нет'} → {', '.join(became.images) or 'нет'}", started
@@ -77,10 +86,16 @@ def diff(old: SystemMap, new: SystemMap) -> list[Change]:
 
     rules_before = {(a.namespace, a.name) for a in old.alerts}
     rules_after = {(a.namespace, a.name) for a in new.alerts}
-    for namespace, rule in sorted(rules_after - rules_before):
-        found.append(Change(now, namespace, "", f"добавлено правило алерта {rule}"))
-    for namespace, rule in sorted(rules_before - rules_after):
-        found.append(Change(now, namespace, "", f"убрано правило алерта {rule}"))
+    added, removed = rules_after - rules_before, rules_before - rules_after
+    # Правило привязано к группе своего сервиса. Сервис нашёлся в другой группе, и правило переехало за ним:
+    # само правило при этом никто не трогал.
+    moved = {rule for _, rule in added} & {rule for _, rule in removed}
+    for namespace, rule in sorted(added):
+        if rule not in moved:
+            note((namespace, ""), f"добавлено правило алерта {rule}")
+    for namespace, rule in sorted(removed):
+        if rule not in moved:
+            note((namespace, ""), f"убрано правило алерта {rule}")
     return sorted(found, key=lambda c: (c.at, c.namespace, c.name))
 
 

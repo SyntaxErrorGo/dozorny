@@ -256,10 +256,12 @@ def view(system_map: SystemMap, items: list[dict[str, Any]], now: datetime) -> l
                     "component": c,
                 }
             )
+        # Остановленный командой сервис сам по себе не беда. Но если к нему обращается кто-то работающий,
+        # для того он так же недоступен, как упавший: на схеме это авария. Когда остановлены и он, и все,
+        # кто к нему ходит, это выключенная целиком часть системы, и красить её красным незачем.
+        working = {n["name"] for n in nodes if n["state"] not in ("stopped", "down")}
         for n in nodes:
-            # Остановленный командой сервис сам по себе не беда. Но если к нему кто-то обращается,
-            # для них он так же недоступен, как упавший: на схеме это авария.
-            if n["state"] == "stopped" and n["needed_by"]:
+            if n["state"] == "stopped" and working & set(n["needed_by"]):
                 n["state"], n["state_text"] = "down", "остановлен, а к нему обращаются другие"
         broken = {n["name"] for n in nodes if n["state"] in ("down", "partial")}
         for n in nodes:
@@ -305,7 +307,8 @@ def headline(groups: list[dict[str, Any]]) -> dict[str, Any]:
     nodes = [n for g in groups for n in g["nodes"]]
     down = [n["name"] for n in nodes if n["state"] in ("down", "partial")]
     alert = [n["name"] for n in nodes if n["state"] == "alert"]
-    hit = [n["name"] for n in nodes if n["hit_by"] and n["state"] not in ("down", "partial")]
+    # остановленному сервису чужая авария не мешает: под ударом только те, кто сейчас работает
+    hit = [n["name"] for n in nodes if n["hit_by"] and n["state"] not in ("down", "partial", "stopped")]
     if down:
         mood = "bad"
         text = ("Не работает " if len(down) == 1 else "Не работают: ") + _names(down) + "."

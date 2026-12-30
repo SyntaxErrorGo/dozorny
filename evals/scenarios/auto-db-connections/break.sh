@@ -1,4 +1,7 @@
 #!/bin/sh
 # Ломает стенд: Кончились соединения с базой
 cd "$(dirname "$0")/../../../stand" || exit 1
-docker compose exec -d db sh -c 'for i in $(seq 1 97); do psql -U app -d shop -c "SELECT pg_sleep(260)" & done; wait'
+# Обычным учёткам доступно 97 подключений из 100. Их надо занять все: останется хоть одно свободное,
+# и сервису, который ходит в базу по одному запросу за раз, его хватит. Запрос сервиса в момент запуска сам держит
+# подключение, поэтому после первой волны идут ещё две: они добирают то, что освободилось. Лишние просто не подключатся.
+docker compose exec -d db sh -c 'for wave in 97 6 6; do for i in $(seq 1 $wave); do psql -U app -d shop -c "SELECT pg_sleep(260)" >/dev/null 2>&1 & done; sleep 1; done; wait'

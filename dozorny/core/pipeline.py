@@ -69,11 +69,13 @@ async def investigate(
     history: Sequence[str] = (),
     extra: Callable[[datetime, datetime], Sequence[Evidence]] | None = None,
     needs: Sequence[str] = (),
+    foreign_jobs: Sequence[str] = (),
 ) -> Outcome:
     """related: алерты того же инцидента. Они добавляют метки для сбора данных и идут в выжимку списком.
 
     extra: что dozorny знает сам, без похода в источники, например изменения в системе за окно.
     needs: от кого зависит сервис, о котором алерт. Источники смотрят и на них: причина часто у соседа.
+    foreign_jobs: job мониторинга, которые по карте принадлежат другим частям системы: их данные сюда не берутся.
     """
     start, end = window_for(alert, before, after)
     log.info(
@@ -86,6 +88,8 @@ async def investigate(
     if needs:
         # служебная метка для источников. В данные для модели и в базу она не попадает: там остаётся сам алерт
         asked = replace(asked, labels={**asked.labels, "__needs": ",".join(needs)})
+    if foreign_jobs:
+        asked = replace(asked, labels={**asked.labels, "__not_jobs": ",".join(foreign_jobs)})
     evidence = await collect_evidence(asked, collectors, start, end)
     for ev in evidence:
         stats = ", ".join(f"{k}={v}" for k, v in ev.stats.items()) or "без счётчиков"

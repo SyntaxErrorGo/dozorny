@@ -1,0 +1,39 @@
+{
+  "alert": {
+    "name": "ShopSlowResponses",
+    "status": "firing",
+    "labels": {
+      "alertname": "ShopSlowResponses",
+      "job": "shop",
+      "severity": "warning"
+    },
+    "annotations": {
+      "summary": "95% запросов к shop отвечают дольше секунды"
+    },
+    "starts_at": "2026-12-29T13:05:25.476925+00:00",
+    "fingerprint": "prom:734acbb6a933657b"
+  },
+  "window_start": "2026-12-29T12:50:25.476925+00:00",
+  "window_end": "2026-12-29T13:06:30.129663+00:00",
+  "evidence": [
+    {
+      "source": "prometheus",
+      "title": "Метрики за окно (время в UTC)",
+      "text": "Postgres db: сборщик метрик базы перестал отвечать: скорее всего, сама база данных db зависла или недоступна. Сборщик отвечает (1 да, 0 нет) (instance=postgres-exporter:9187,job=postgres): в начале 1, минимум 0, максимум 1 в 12:50:25, сейчас 0; самое резкое изменение: с 1 до 0 в 13:05:10\nВеличина из правила алерта (алерт срабатывает при > 1) (job=shop): в начале 0.04763, минимум 0.04746, максимум 4.85 в 13:06:10, сейчас 4.85; самое резкое изменение: с 0.0479 до 2.317 в 13:05:25",
+      "stats": {
+        "series": 2
+      },
+      "ok": true
+    },
+    {
+      "source": "loki",
+      "title": "Логи за окно, свёрнутые в шаблоны (время в UTC)",
+      "text": "Всего строк за окно: 3907, разобрано последних 2000, разных шаблонов: 2, показано 2.\nx39  13:05:03..13:06:27  [ОШИБКА; НОВОЕ, до этого в окне не встречалось]\n    order 421278 failed: QueryCanceled: canceling statement due to statement timeout\nx1961  12:57:37..13:05:00\n    order 395840 created in 15 ms",
+      "stats": {
+        "lines": 2000,
+        "templates": 2
+      },
+      "ok": true
+    }
+  ]
+}

@@ -367,6 +367,7 @@ helm upgrade --install dozorny deploy/helm/dozorny -n dozorny -f my-values.yaml
 | `ollama.enabled` | Ставит рядом локальную модель и скачивает её после установки |
 | `alertmanagerConfig.enabled` | Добавляет получателя в Alertmanager отдельным объектом, без правки общего конфига. Нужен Prometheus Operator |
 | `kubernetes.enabled` | Создаёт учётку сервиса с правами только на чтение в перечисленных namespace |
+| `kubernetes.nodes` | Даёт той же учётке чтение состояния узлов. Это единственное право на весь кластер, по умолчанию включено |
 | `serviceMonitor.enabled` | Отдаёт Prometheus метрики самого dozorny |
 
 Рабочий пример настроек для настоящего кластера лежит в репозитории [polygon](https://github.com/SyntaxErrorGo/polygon), файл `addons/dozorny/values.yaml`.

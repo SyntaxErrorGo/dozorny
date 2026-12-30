@@ -373,5 +373,81 @@ def test_exporter_that_went_silent_is_itself_the_clue():
         PrometheusConfig(type="prometheus", url="http://p:9090"), transport=httpx.MockTransport(handler)
     )
     (ev,) = asyncio.run(source.collect(alert(job="shop", __needs="db"), START, END))
-    assert ev.text.startswith("Postgres db: сборщик метрик перестал отвечать, значит, сама система зависла")
+    # база названа прямо и по имени: на слове «система» модель так и отвечала «система зависла»
+    assert ev.text.startswith(
+        "Postgres db: сборщик метрик базы перестал отвечать: скорее всего, сама база данных db зависла или недоступна."
+    )
     assert "минимум 0" in ev.text and ev.stats == {"series": 1}
+
+
+def test_database_with_the_same_name_from_another_project_is_not_blamed():
+    """В двух проектах Docker есть свой db. Сборщик метрик стоит только у одного, и к чужому алерту он не относится."""
+    from conftest import make_worker
+
+    from dozorny.adapters.store.sqlite import SQLiteStore
+    from dozorny.core.sysmap import Component, SystemMap
+
+    exporter = {"instance": "pg-exporter:9187", "job": "postgres", "server": "db:5432"}
+    asked: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v1/rules":
+            return httpx.Response(200, json={"data": {"groups": []}})
+        query = request.url.params["query"]
+        asked.append(query)
+        if query == "last_over_time(pg_settings_max_connections[2h])":
+            return httpx.Response(200, json={"data": {"result": [{"metric": exporter, "value": [0, "100"]}]}})
+        found = [series({}, 0.2, 0.2, 0.97, 1.0)] if "pg_stat_database_numbackends" in query else []
+        return httpx.Response(200, json={"data": {"result": found}})
+
+    def ask(**labels):  # каждый раз новый источник: найденные сборщики он какое-то время помнит
+        cfg = PrometheusConfig(type="prometheus", url="http://p:9090")
+        source = PrometheusCollector(cfg, transport=httpx.MockTransport(handler))
+        return asyncio.run(source.collect(alert(service="bot", __needs="db", **labels), START, END))
+
+    # карта знает, что job postgres смотрит за db из проекта stand: для алерта из проекта bots он чужой
+    assert ask(__not_jobs="postgres") == []
+    assert not [q for q in asked if 'job="postgres"' in q]  # про чужую базу даже не спрашивали
+    # в Kubernetes то же самое видно по метке namespace у самого сборщика
+    exporter["namespace"] = "staging"
+    assert ask(namespace="prod") == []
+    exporter["namespace"] = "prod"
+    (ev,) = ask(namespace="prod")
+    assert ev.text.startswith("Postgres db: подключения к базе почти кончились")
+
+    # откуда берётся список чужих job: из карты, по проекту, в котором живёт сервис из алерта
+    store = SQLiteStore(":memory:")
+    parts = [
+        Component("stand", "shop", "контейнер Docker", depends_on=["db"], metrics_jobs=["shop"]),
+        Component("stand", "db", "контейнер Docker", metrics_jobs=["postgres"]),
+        Component("bots", "bot", "контейнер Docker", depends_on=["db"]),
+        Component("bots", "db", "контейнер Docker"),
+    ]
+    store.save_map(SystemMap(START, ["stand", "bots"], parts).to_json(), START)
+    worker = make_worker(store)
+    assert worker._neighbourhood(alert(service="bot", project="bots")) == (["db"], ["postgres", "shop"])
+    assert worker._neighbourhood(alert(job="shop")) == (["db"], [])  # своя база остаётся своей
+    # алерт про сам db: имя на карте не одно, и проект из меток решает, о котором речь
+    assert worker._neighbourhood(alert(service="db", project="bots")) == ([], ["postgres", "shop"])
+    assert worker._neighbourhood(alert(service="nobody")) == ([], [])  # сервиса на карте нет: гадать не о чем
+
+
+def test_silent_probe_exporter_says_nothing_about_the_service_itself():
+    """Сборщик проверок снаружи стоит отдельно от сервиса: его молчание не значит, что сервис завис."""
+    probe = {"instance": "https://shop.example.com", "job": "blackbox"}
+    asked: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v1/rules":
+            return httpx.Response(200, json={"data": {"groups": []}})
+        query = request.url.params["query"]
+        asked.append(query)
+        if query == "last_over_time(probe_success[2h])":
+            return httpx.Response(200, json={"data": {"result": [{"metric": probe, "value": [0, "1"]}]}})
+        found = [series({}, 1, 1, 0, 0)] if query.startswith("up{") else []
+        return httpx.Response(200, json={"data": {"result": found}})
+
+    cfg = PrometheusConfig(type="prometheus", url="http://p:9090")
+    source = PrometheusCollector(cfg, transport=httpx.MockTransport(handler))
+    assert asyncio.run(source.collect(alert(service="shop.example.com"), START, END)) == []
+    assert any(q.startswith("probe_success{") for q in asked) and not [q for q in asked if q.startswith("up{")]

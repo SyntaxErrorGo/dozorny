@@ -103,18 +103,31 @@ class Worker:
         # у алерта вне Kubernetes метки namespace нет: ему подходит группа сервисов без namespace, если она есть
         return system_map.describe(system_map.home(alert.labels, alert.subject_values())) if system_map else ""
 
-    def _needs(self, alert: Alert) -> list[str]:
-        """От кого зависит сервис, о котором алерт, по карте системы. Пусто, если карты нет."""
+    def _neighbourhood(self, alert: Alert) -> tuple[list[str], list[str]]:
+        """От кого зависит сервис, о котором алерт, и какие job мониторинга к нему точно не относятся.
+
+        Второе нужно, когда в системе несколько сервисов с одним именем: в двух проектах Docker есть свой db.
+        Без этого сборщик метрик чужой базы приписывался бы к алерту по одному совпадению имени.
+        Оба списка пусты, если карты нет или сервиса на ней нет.
+        """
         system_map = links.current_map(self.store)
         if system_map is None:
-            return []
+            return [], []
         home = system_map.home(alert.labels, alert.subject_values())
         job = alert.labels.get("job")
-        found: list[str] = []
-        for c in system_map.components:
-            if c.namespace == home and (c.name in alert.subject_values() or (job and job in c.metrics_jobs)):
-                found += [d for d in c.depends_on if d not in found and ":" not in d]
-        return found[:6]
+        needs: list[str] = []
+        mine = [
+            c
+            for c in system_map.components
+            if c.namespace == home and (c.name in alert.subject_values() or (job and job in c.metrics_jobs))
+        ]
+        if not mine:
+            return [], []
+        for c in mine:
+            needs += [d for d in c.depends_on if d not in needs and ":" not in d]
+        here = {j for c in system_map.components if c.namespace == home for j in c.metrics_jobs}
+        elsewhere = {j for c in system_map.components if c.namespace != home for j in c.metrics_jobs}
+        return needs[:6], sorted(elsewhere - here)
 
     def _changes(self, alert: Alert, start: datetime, end: datetime) -> list[Evidence]:
         """Что менялось у сервиса и его соседей перед алертом. Пусто, если карты нет или ничего не менялось."""
@@ -179,6 +192,7 @@ class Worker:
         MERGED.inc(len(related))
         names = ", вместе с ним: " + ", ".join(a.name for a in related) if related else ", соседних алертов не пришло"
         log.info("шаг 2/7 расследование №%s начато: %s%s", investigation_id, alert.name, names)
+        needs, foreign_jobs = self._neighbourhood(alert)
         try:
             outcome = await investigate(
                 alert,
@@ -191,7 +205,8 @@ class Worker:
                 related=related,
                 history=self._history(alert, investigation_id),
                 extra=lambda start, end: self._changes(alert, start, end),
-                needs=self._needs(alert),
+                needs=needs,
+                foreign_jobs=foreign_jobs,
             )
             outcome.report += f"\nРасследование №{investigation_id}"
             self.store.complete(investigation_id, outcome, self._clock())

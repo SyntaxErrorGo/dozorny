@@ -752,6 +752,34 @@ def test_changes_between_two_looks_at_the_system_are_remembered():
     assert [r["name"] for r in store.changes(START - timedelta(days=1))] == ["shop", "cache"]
 
 
+def test_after_a_pause_in_watching_the_journal_admits_it_does_not_know_when():
+    from dozorny.core import changes
+    from dozorny.core.sysmap import AlertRule, Component, SystemMap
+
+    def snapshot(at, stopped, started, group):
+        cache = Component("stand", "cache", "контейнер Docker", replicas=1, stopped=stopped)
+        shop = Component("stand", "shop", "контейнер Docker", replicas=1, started_at=started)
+        return SystemMap(at, ["stand"], [cache, shop], [AlertRule("ShopDown", group)])
+
+    old = snapshot(START - timedelta(days=2), 0, "2026-01-01T09:00:00+00:00", "")
+    new = snapshot(START, 1, "2026-01-01T11:58:00+00:00", "stand")
+    found = {c.name: c for c in changes.diff(old, new)}
+    # кэш остановили где-то за два дня простоя: время осмотра ставится, но с оговоркой
+    assert found["cache"].text == (
+        "остановлен командой (когда именно, неизвестно: dozorny не смотрел за системой с 30.12 12:00)"
+    )
+    # время перезапуска сообщил Docker, оговорка не нужна
+    assert found["shop"].text == "перезапущен" and found["shop"].at == datetime(2026, 1, 1, 11, 58, tzinfo=UTC)
+    # правило переехало в группу своего сервиса: его никто не менял, в журнал это не попадает
+    assert set(found) == {"cache", "shop"}
+
+    # между двумя обычными осмотрами оговорки нет, а новое и убранное правило записываются
+    near = snapshot(START - timedelta(minutes=2), 0, "2026-01-01T11:58:00+00:00", "stand")
+    near.alerts = [AlertRule("ShopSlow", "stand")]
+    texts = sorted(c.text for c in changes.diff(near, new))
+    assert texts == ["добавлено правило алерта ShopDown", "остановлен командой", "убрано правило алерта ShopSlow"]
+
+
 def test_change_before_the_alert_opens_the_data_for_the_model_and_nothing_else_does():
     from dozorny.core.sysmap import Component, SystemMap
 
@@ -845,3 +873,24 @@ def test_scheme_puts_callers_on_the_left_and_shows_what_is_broken():
     head = graph.headline([group])
     assert head["mood"] == "bad" and head["text"].startswith("Не работает db.") and "Под ударом shop" in head["text"]
     assert graph.exporter_hint(["postgres:16-alpine"]) == "postgres_exporter"
+
+
+def test_part_of_the_system_switched_off_as_a_whole_is_not_shown_as_an_outage():
+    from dozorny.api import graph
+    from dozorny.core.sysmap import Component, SystemMap
+
+    def box(name, needs=(), stopped=0):
+        return Component("stand", name, "контейнер Docker", replicas=1, depends_on=list(needs), stopped=stopped)
+
+    now = datetime.now(UTC)
+    parts = [
+        box("zabbix-web", ["zabbix-db"], stopped=1),  # Zabbix выключили целиком: и базу, и тех, кто в неё ходит
+        box("zabbix-db", stopped=1),
+        box("shop", ["cache"]),  # а кэш остановили под работающим сервисом
+        box("cache", stopped=1),
+    ]
+    (group,) = graph.view(SystemMap(now, ["stand"], parts), [], now)
+    state = {n["name"]: n["state"] for n in group["nodes"]}
+    assert state == {"zabbix-web": "stopped", "zabbix-db": "stopped", "shop": "ok", "cache": "down"}
+    head = graph.headline([group])
+    assert head["text"] == "Не работает cache. Под ударом shop: он обращается к упавшим."

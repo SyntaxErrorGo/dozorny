@@ -291,7 +291,15 @@ PACKS = (
         ),
     ),
 )
-SILENT = "сборщик метрик перестал отвечать, значит, сама система зависла или недоступна. Сборщик отвечает (1 да, 0 нет)"
+# Что сказать, когда замолчал сам сборщик метрик. Система названа прямо, вместе с именем: на слове «система»
+# маленькая модель так и отвечала «система зависла» и базу не называла. У проверок снаружи такой строки нет:
+# их сборщик стоит отдельно, и его молчание о самом сервисе ничего не говорит.
+SILENT = {
+    "Postgres": "сборщик метрик базы перестал отвечать: скорее всего, сама база данных {name} зависла или недоступна",
+    "Redis": "сборщик метрик кэша перестал отвечать: скорее всего, сам кэш {name} завис или недоступен",
+    "Kafka": "сборщик метрик Kafka перестал отвечать: скорее всего, сам брокер {name} завис или недоступен",
+    "RabbitMQ": "очередь перестала отдавать метрики: скорее всего, сама очередь {name} зависла или недоступна",
+}
 LOCATE_BACK = "2h"
 MAX_NEIGHBOURS = 8  # сколько имён (сам сервис и его соседи) проверять по технологиям за один разбор
 
@@ -447,10 +455,16 @@ class PrometheusCollector:
         """Что спросить про базу, кэш, очередь и проверки снаружи: у самого сервиса и у тех, от кого он зависит."""
         names = alert.subject_values() + [n for n in alert.labels.get("__needs", "").split(",") if n]
         names = [n for n in dict.fromkeys(names) if re.fullmatch(r"[\w.-]+", n)][:MAX_NEIGHBOURS]
+        # Имя не уникально: свой db есть в каждом втором проекте. Сборщик, который по карте смотрит за чужой
+        # частью системы или стоит в другом namespace, к этому алерту не относится, как бы ни совпало имя.
+        foreign = {j for j in alert.labels.get("__not_jobs", "").split(",") if j}
+        namespace = alert.labels.get("namespace")
         asks: list[_Ask] = []
         taken: set[tuple[str, str, str]] = set()
         for pack in PACKS:
             for labels in await self._locate(client, pack):
+                if labels.get("job") in foreign or (namespace and labels.get("namespace", namespace) != namespace):
+                    continue
                 name = next((n for n in names if mentions(labels, n)), None)
                 key = (pack.name, labels.get("job", ""), labels.get("instance", ""))
                 if name is None or key in taken or '"' in key[1] + key[2]:
@@ -459,14 +473,11 @@ class PrometheusCollector:
                 target = f'{{job="{key[1]}",instance="{key[2]}"}}'
                 # Сначала сам сборщик. Зависшая система вешает и его: цифр о ней тогда нет вовсе,
                 # и молчание сборщика остаётся единственным следом. Так бывает при блокировке таблицы в Postgres.
-                asks.append(
-                    _Ask(
-                        f"{pack.name} {name}: {SILENT}",
-                        f"up{target}",
-                        quiet=True,
-                        worth=lambda values: min(values) < 1,
+                if pack.name in SILENT:
+                    silent = SILENT[pack.name].format(name=name) + ". Сборщик отвечает (1 да, 0 нет)"
+                    asks.append(
+                        _Ask(f"{pack.name} {name}: {silent}", f"up{target}", quiet=True, worth=lambda v: min(v) < 1)
                     )
-                )
                 for meaning, title, expr, worth in pack.asks:
                     # {T} стоит либо сразу после имени метрики, либо внутри уже открытых скобок с другими метками
                     ready = expr.replace("{T,", target[:-1] + ",").replace("{T}", target)

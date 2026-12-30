@@ -1,0 +1,39 @@
+{
+  "alert": {
+    "name": "ShopHighErrorRate",
+    "status": "firing",
+    "labels": {
+      "alertname": "ShopHighErrorRate",
+      "job": "shop",
+      "severity": "critical"
+    },
+    "annotations": {
+      "summary": "Больше 20% запросов к shop заканчиваются ошибкой 5xx"
+    },
+    "starts_at": "2026-12-29T12:20:20.476925+00:00",
+    "fingerprint": "prom:4baa6afb2176983a"
+  },
+  "window_start": "2026-12-29T12:05:20.476925+00:00",
+  "window_end": "2026-12-29T12:21:09.720336+00:00",
+  "evidence": [
+    {
+      "source": "prometheus",
+      "title": "Метрики за окно (время в UTC)",
+      "text": "Postgres db: подключения к базе почти кончились, новым запросам подключиться некуда. Занято подключений, доля от предела: в начале 0.02, минимум 0.02, максимум 0.98 в 12:20:05, сейчас 0.98; самое резкое изменение: с 0.02 до 0.98 в 12:20:05\nPostgres db: в базе висит долгая транзакция, она может держать блокировки. Самая долгая транзакция, секунды: в начале 0, минимум 0, максимум 62.85 в 12:21:05, сейчас 62.85\nВеличина из правила алерта (алерт срабатывает при > 0.2) (job=shop): в начале 0, минимум 0, максимум 1 в 12:21:05, сейчас 1\nЧасть правила: sum by (job) (rate(http_requests_total{job=\"shop\",status=~\"5..\"}[1m])) (job=shop): в начале 0, минимум 0, максимум 4.527 в 12:21:05, сейчас 4.527\nЧасть правила: sum by (job) (rate(http_requests_total{job=\"shop\"}[1m])) (job=shop): в начале 4.036, минимум 3.927, максимум 4.527 в 12:21:05, сейчас 4.527",
+      "stats": {
+        "series": 5
+      },
+      "ok": true
+    },
+    {
+      "source": "loki",
+      "title": "Логи за окно, свёрнутые в шаблоны (время в UTC)",
+      "text": "Всего строк за окно: 3828, разобрано последних 2000, разных шаблонов: 2, показано 2.\nx299  12:20:02..12:21:08  [ОШИБКА; НОВОЕ, до этого в окне не встречалось]\n    order 609192 failed: OperationalError: connection failed: connection to server at \"172.23.0.2\", port 5432 failed: FATAL:  remaining connection slots are reserved for roles with the SUPERUSER attribute\nx1701  12:12:54..12:20:01\n    order 342710 created in 21 ms",
+      "stats": {
+        "lines": 2000,
+        "templates": 2
+      },
+      "ok": true
+    }
+  ]
+}

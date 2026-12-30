@@ -64,6 +64,9 @@ class SystemMap:
         """В какой группе карты живёт сервис, о котором алерт. У алерта вне Kubernetes метки namespace нет."""
         if "namespace" in labels:
             return labels["namespace"]
+        # Алерт от присмотра за Docker несёт имя проекта: по нему db из одного проекта не спутать с db из другого.
+        if labels.get("project") in {c.namespace for c in self.components}:
+            return labels["project"]
         for name in subjects:
             found = self.named(name)
             if found is not None:
