@@ -1,0 +1,114 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 560" width="1200" height="560" role="img" aria-label="Схема: алерт приходит в dozorny, он собирает данные из источников, сжимает, спрашивает модель, проверяет её цитаты и отправляет разбор">
+  <defs>
+    <marker id="tip" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M1,1.5 L9,5 L1,8.5 z" fill="#6d6d74"/></marker>
+    <marker id="tip-red" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M1,1.5 L9,5 L1,8.5 z" fill="#ff4a3a"/></marker>
+    <pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse"><circle cx="1.2" cy="1.2" r="1.1" fill="#232328"/></pattern>
+    <style>
+      text { font-family: -apple-system, "Segoe UI", Inter, Helvetica, Arial, sans-serif; }
+      .cap { fill: #8e8e96; font-size: 13px; letter-spacing: .02em; }
+      .box { fill: #18181b; stroke: #303036; }
+      .name { fill: #f3f1ee; font-size: 15px; font-weight: 600; }
+      .sub { fill: #8e8e96; font-size: 12.5px; }
+      .step { fill: #1e1e22; stroke: #3a3a41; }
+      .stepname { fill: #f3f1ee; font-size: 15px; font-weight: 600; }
+      .stepsub { fill: #9a9aa2; font-size: 12px; }
+      .wire { fill: none; stroke: #55555c; stroke-width: 1.6; }
+      .hot { fill: none; stroke: #ff4a3a; stroke-width: 2; }
+    </style>
+  </defs>
+
+  <rect width="1200" height="560" rx="18" fill="#0d0d0f"/>
+  <rect x="1" y="1" width="1198" height="558" rx="17" fill="url(#dots)" stroke="#232328"/>
+
+  <!-- слева: откуда приходит алерт -->
+  <text class="cap" x="40" y="58">АЛЕРТ ПРИХОДИТ</text>
+  <g>
+    <rect class="box" x="40" y="76" width="200" height="54" rx="12"/><text class="name" x="58" y="100">Alertmanager</text><text class="sub" x="58" y="118">вебхук</text>
+    <rect class="box" x="40" y="142" width="200" height="54" rx="12"/><text class="name" x="58" y="166">Zabbix</text><text class="sub" x="58" y="184">проблемы и триггеры</text>
+    <rect class="box" x="40" y="208" width="200" height="54" rx="12"/><text class="name" x="58" y="232">Prometheus</text><text class="sub" x="58" y="250">dozorny забирает сам</text>
+    <rect class="box" x="40" y="274" width="200" height="54" rx="12"/><text class="name" x="58" y="298">Docker</text><text class="sub" x="58" y="316">упавшие контейнеры</text>
+  </g>
+
+  <!-- центр: сам dozorny -->
+  <rect x="300" y="44" width="600" height="316" rx="18" fill="#141416" stroke="#ff2a1a" stroke-opacity=".55" stroke-width="1.5"/>
+  <g transform="translate(326 66)">
+    <path d="M1 11C7.5 1.5 31 1.5 37.5 11C31 20.5 7.5 20.5 1 11Z" fill="none" stroke="#ff2a1a" stroke-width="2.4" stroke-linejoin="round"/>
+    <ellipse cx="19.2" cy="11" rx="2.9" ry="7" fill="#ff2a1a"/>
+  </g>
+  <text x="376" y="85" fill="#f3f1ee" font-size="20" font-weight="700">dozorny</text>
+  <text class="sub" x="466" y="85">один контейнер, база в одном файле</text>
+
+  <g>
+    <rect class="step" x="326" y="112" width="168" height="76" rx="12"/>
+    <text class="stepname" x="342" y="140">1. Сбор</text>
+    <text class="stepsub" x="342" y="160">метрики, логи, события,</text>
+    <text class="stepsub" x="342" y="176">соседи, что менялось</text>
+
+    <rect class="step" x="516" y="112" width="168" height="76" rx="12"/>
+    <text class="stepname" x="532" y="140">2. Сжатие</text>
+    <text class="stepsub" x="532" y="160">тысячи строк в выжимку,</text>
+    <text class="stepsub" x="532" y="176">секреты замаскированы</text>
+
+    <rect class="step" x="706" y="112" width="168" height="76" rx="12"/>
+    <text class="stepname" x="722" y="140">3. Модель</text>
+    <text class="stepsub" x="722" y="160">причина и цитаты,</text>
+    <text class="stepsub" x="722" y="176">на которых она стоит</text>
+
+    <rect x="516" y="218" width="358" height="76" rx="12" fill="#1c1513" stroke="#ff2a1a" stroke-opacity=".7"/>
+    <text class="stepname" x="532" y="246">4. Проверка кодом</text>
+    <text class="stepsub" x="532" y="266">каждая цитата ищется в собранных данных.</text>
+    <text class="stepsub" x="532" y="282">Не нашлась: утверждение перечёркнуто</text>
+
+    <rect class="step" x="326" y="218" width="168" height="76" rx="12"/>
+    <text class="stepname" x="342" y="246">Память</text>
+    <text class="stepsub" x="342" y="266">карта системы,</text>
+    <text class="stepsub" x="342" y="282">журнал изменений</text>
+  </g>
+  <path class="wire" d="M494 150H512" marker-end="url(#tip)"/>
+  <path class="wire" d="M684 150H702" marker-end="url(#tip)"/>
+  <path class="hot" d="M790 188V214" marker-end="url(#tip-red)"/>
+  <path class="wire" d="M410 218V192" marker-end="url(#tip)"/>
+  <text class="sub" x="326" y="334">Думает код. Модель только формулирует, и ей не верят на слово.</text>
+
+  <!-- алерты входят -->
+  <path class="wire" d="M240 103C270 103 268 150 322 150" marker-end="url(#tip)"/>
+  <path class="wire" d="M240 169C272 169 270 150 322 150"/>
+  <path class="wire" d="M240 235C272 235 270 150 322 150"/>
+  <path class="wire" d="M240 301C276 301 268 150 322 150"/>
+
+  <!-- справа: куда уходит разбор -->
+  <text class="cap" x="960" y="58">РАЗБОР УХОДИТ</text>
+  <g>
+    <rect class="box" x="960" y="76" width="200" height="54" rx="12"/><text class="name" x="978" y="100">Telegram</text><text class="sub" x="978" y="118">с кнопкой «Взял»</text>
+    <rect class="box" x="960" y="142" width="200" height="54" rx="12"/><text class="name" x="978" y="166">Slack, Mattermost</text><text class="sub" x="978" y="184">входящий вебхук</text>
+    <rect class="box" x="960" y="208" width="200" height="54" rx="12"/><text class="name" x="978" y="232">Почта, свой вебхук</text><text class="sub" x="978" y="250">для своих систем</text>
+    <rect class="box" x="960" y="274" width="200" height="54" rx="12"/><text class="name" x="978" y="298">Веб-интерфейс</text><text class="sub" x="978" y="316">лента, карта, разбор</text>
+  </g>
+  <path class="hot" d="M874 256H912C936 256 930 103 956 103" marker-end="url(#tip-red)"/>
+  <path class="hot" d="M912 256C936 256 932 169 956 169" marker-end="url(#tip-red)"/>
+  <path class="hot" d="M912 256C934 256 934 235 956 235" marker-end="url(#tip-red)"/>
+  <path class="hot" d="M912 256C934 256 934 301 956 301" marker-end="url(#tip-red)"/>
+
+  <!-- снизу: источники данных и модель -->
+  <text class="cap" x="300" y="396">ДАННЫЕ БЕРЁТ САМ, ТОЛЬКО НА ЧТЕНИЕ</text>
+  <g>
+    <rect class="box" x="300" y="424" width="112" height="46" rx="11"/><text class="name" x="356" y="452" text-anchor="middle">Prometheus</text>
+    <rect class="box" x="422" y="424" width="72" height="46" rx="11"/><text class="name" x="458" y="452" text-anchor="middle">Loki</text>
+    <rect class="box" x="504" y="424" width="118" height="46" rx="11"/><text class="name" x="563" y="452" text-anchor="middle">OpenSearch</text>
+    <rect class="box" x="632" y="424" width="112" height="46" rx="11"/><text class="name" x="688" y="452" text-anchor="middle">Kubernetes</text>
+    <rect class="box" x="754" y="424" width="78" height="46" rx="11"/><text class="name" x="793" y="452" text-anchor="middle">Docker</text>
+    <rect class="box" x="842" y="424" width="78" height="46" rx="11"/><text class="name" x="881" y="452" text-anchor="middle">Zabbix</text>
+  </g>
+  <text class="sub" x="300" y="498">и соседи сервиса через их сборщики метрик: Postgres, Redis, Kafka, RabbitMQ, проверки снаружи</text>
+  <path class="wire" d="M410 420V364" marker-end="url(#tip)"/>
+  <path class="wire" d="M356 424V412H881V424" />
+
+  <text class="cap" x="960" y="408">МОДЕЛЬ</text>
+  <rect class="box" x="960" y="424" width="200" height="54" rx="12"/><text class="name" x="978" y="448">Ollama или по ключу</text><text class="sub" x="978" y="466">хватает 3 млрд параметров</text>
+
+  <!-- слева внизу: что не уходит наружу -->
+  <rect x="40" y="424" width="200" height="74" rx="12" fill="none" stroke="#303036" stroke-dasharray="5 4"/>
+  <text class="name" x="58" y="450">Ничего не меняет</text>
+  <text class="sub" x="58" y="470">не перезапускает и не пишет</text>
+  <text class="sub" x="58" y="486">в твою систему</text>
+</svg>

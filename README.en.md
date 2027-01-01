@@ -9,7 +9,7 @@ It gathers the data around an alert, names the likely cause and shows what that 
 
 <p align="center"><a href="README.md">Русский</a></p>
 
-![Investigation page: the cause, the log line it rests on, and who took it](assets/investigation.jpg)
+![Investigation page: the cause, the log line it rests on, and who took it](assets/ui/investigation.png)
 
 An alert fires at night. The engineer on call opens Grafana, then the logs, then checks what was deployed, and eventually finds that a database of a neighbouring service is down. dozorny walks the same path on its own and sends a write-up in about half a minute: what broke, which log line proves it, and what to check by hand.
 
