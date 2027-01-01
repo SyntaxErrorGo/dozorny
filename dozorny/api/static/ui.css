@@ -125,6 +125,16 @@ details > pre { margin-bottom: 16px; }
 .changes li { display: grid; grid-template-columns: 132px minmax(0, 1fr); gap: 2px 14px; padding: 9px 0; border-top: 1px solid var(--line); }
 .changes time { color: var(--dim); font-size: 13px; }
 .changes b { font-weight: 600; }
+/* Журнал изменений: окно одной высоты, которое листается, как переписка. За две недели работы записей сотни,
+   и страница не должна растягиваться под них. */
+.journal { list-style: none; margin: 0; padding: 2px 16px; max-height: 336px; overflow-y: auto; overscroll-behavior: contain; font-size: 14px; border: 1px solid var(--line); border-radius: 14px; background: var(--inset); scrollbar-width: thin; scrollbar-color: #3a3a41 transparent; }
+.journal:focus-visible { outline: 2px solid var(--red); outline-offset: 2px; }
+.journal li { display: grid; grid-template-columns: 132px minmax(0, 1fr); gap: 2px 14px; padding: 10px 0; border-top: 1px solid var(--line); }
+.journal li:first-child { border-top: 0; }
+.journal time { color: var(--dim); font-size: 13px; }
+.journal b { font-weight: 600; }
+.journal em { font-style: normal; color: var(--warn); white-space: nowrap; }
+.block h2 span, .group h2 span { color: var(--dim); font-weight: 400; margin-left: 4px; }
 
 .peers { list-style: none; margin: 0 0 10px; padding: 0; font-size: 14px; }
 .peer { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 9px; padding: 8px 0; border-top: 1px solid var(--line); }
@@ -352,7 +362,11 @@ details > pre { margin-bottom: 16px; }
 .legend .lamp { width: 9px; height: 9px; border-radius: 50%; background: var(--ok); }
 .legend .lamp.state-alert { background: var(--warn); }
 .legend .lamp.state-down { background: var(--red); }
-.legend .lamp.state-unknown, .legend .lamp.state-stopped { background: transparent; box-shadow: inset 0 0 0 2px #6d6d74; }
+.legend .lamp.state-stopped { background: transparent; box-shadow: inset 0 0 0 2px #6d6d74; }
+.legend .lamp.state-unknown { width: 15px; height: 15px; display: inline-grid; place-items: center; background: #2c2c31; color: #c9c9cf; font: 700 10.5px/1 var(--sans); }
+.blindmark { flex: none; }
+.blind { fill: none; stroke: #9b9ba3; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+.node .blind-bg { fill: #18181b; stroke: #303036; stroke-width: 1; }
 .legend .line { width: 26px; height: 0; border-top: 2px solid #6d6d74; }
 .legend .line.learned { border-top-style: dashed; }
 .legend .line.broken { border-top-color: #e0392c; }
@@ -396,7 +410,9 @@ details > pre { margin-bottom: 16px; }
 .node .count-bg { fill: var(--warn-bg); }
 .node .count { fill: var(--warn); font: 600 12px var(--sans); }
 .node .lamp { fill: var(--ok); stroke: #18181b; stroke-width: 2.5; }
-.node.state-unknown .lamp, .node.state-stopped .lamp { fill: #5c5c63; }
+.node.state-stopped .lamp { fill: #18181b; stroke: #6d6d74; stroke-width: 2; }
+.node.state-unknown .lamp { fill: #2c2c31; stroke: #18181b; stroke-width: 2; }
+.node .ask { fill: #c9c9cf; font: 700 10px var(--sans); pointer-events: none; }
 .node.state-alert .lamp { fill: var(--warn); }
 .node.state-down .lamp, .node.state-partial .lamp { fill: var(--red); }
 .node.state-alert .plate { stroke: #7d6220; }
@@ -546,7 +562,7 @@ button.primary:hover { background: #fff; border-color: #fff; color: var(--bg); }
   .proof li > div { grid-row: auto; }
   .trail li { grid-template-columns: 1fr; }
   .trail .took { text-align: left; }
-  .changes li { grid-template-columns: minmax(0, 1fr); }
+  .changes li, .journal li { grid-template-columns: minmax(0, 1fr); }
   .state { padding: 16px 16px 14px 18px; }
   .state .say { font-size: 18px; }
   .scheme.tiles { padding: 6px 14px 16px; gap: 10px; }

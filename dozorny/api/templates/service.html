@@ -67,9 +67,14 @@
     </section>
 
     <section class="block">
-      <h2>Что менялось за неделю</h2>
+      <h2>Что менялось за неделю{% if changes %} <span>{{ changes | length }}</span>{% endif %}</h2>
       {% if changes %}
-      <ul class="changes">{% for ch in changes %}<li><time datetime="{{ ch.at }}" data-when>{{ ch.at | stamp }} UTC</time> <span>{{ ch.text }}</span></li>{% endfor %}</ul>
+    <ol class="journal" tabindex="0" aria-label="Журнал изменений, свежее сверху">
+      {% for ch in changes %}
+      <li><time datetime="{{ ch.at }}" data-when>{{ ch.at | stamp }} UTC</time>
+        <span>{{ ch.text }}{% if ch.times > 1 %} <em title="Одно и то же подряд, первый раз {{ ch.since | stamp }} UTC">{{ ch.times }} {{ ch.times | plural("раз", "раза", "раз") }} подряд</em>{% endif %}</span></li>
+      {% endfor %}
+    </ol>
       {% else %}<p class="hint">Изменений не замечено.</p>{% endif %}
     </section>
   </div>

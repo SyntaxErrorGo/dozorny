@@ -31,8 +31,8 @@
       <span class="pick" data-pick="state" data-value="alert"><b class="lamp state-alert"></b> только что был алерт</span>
       <span class="pick" data-pick="state" data-value="down"><b class="lamp state-down"></b> не работает</span>
       <span class="pick" data-pick="state" data-value="stopped"><b class="lamp state-stopped"></b> остановлен</span>
-      <span class="pick" data-pick="state" data-value="unknown"><b class="lamp state-unknown"></b> неизвестно</span>
-      {% if head.unwatched %}<span class="pick" data-pick="unwatched" data-value="1" title="По такому сервису алертов не будет: Prometheus о нём не знает">без мониторинга <i>{{ head.unwatched }}</i></span>{% endif %}
+      <span class="pick" data-pick="state" data-value="unknown" title="Ни Docker, ни мониторинг не говорят, жив ли сервис"><b class="lamp state-unknown">?</b> неизвестно</span>
+      {% if head.unwatched %}<span class="pick" data-pick="unwatched" data-value="1" title="По такому сервису алертов не будет: Prometheus о нём не знает">{{ scheme.blind(16) }} без мониторинга <i>{{ head.unwatched }}</i></span>{% endif %}
     </p>
     <p><span class="about">Связи</span>
       <span title="Стрелка идёт от сервиса к тому, к кому он обращается"><b class="line"></b> кто к кому обращается</span>
@@ -113,13 +113,14 @@
   </div>
 
   <section class="group">
-    <h2>Что менялось за сутки</h2>
+    <h2>Что менялось за сутки{% if changes %} <span>{{ changes | length }}</span>{% endif %}</h2>
     {% if changes %}
-    <ul class="changes">
+    <ol class="journal" tabindex="0" aria-label="Журнал изменений, свежее сверху">
       {% for ch in changes %}
-      <li><time datetime="{{ ch.at }}" data-when>{{ ch.at | stamp }} UTC</time> <span><b>{{ ch.name or ch.namespace }}</b> {{ ch.text }}</span></li>
+      <li><time datetime="{{ ch.at }}" data-when>{{ ch.at | stamp }} UTC</time>
+        <span><b>{{ ch.name or ch.namespace }}</b> {{ ch.text }}{% if ch.times > 1 %} <em title="Одно и то же подряд, первый раз {{ ch.since | stamp }} UTC">{{ ch.times }} {{ ch.times | plural("раз", "раза", "раз") }} подряд</em>{% endif %}</span></li>
       {% endfor %}
-    </ul>
+    </ol>
     {% else %}
     <p class="hint">За сутки dozorny не заметил изменений: никто не перезапускался, образы и лимиты прежние.</p>
     {% endif %}

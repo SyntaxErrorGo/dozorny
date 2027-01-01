@@ -1,16 +1,18 @@
 {% extends "base.html" %}
-{% block title %}Подключение dozorny{% endblock %}
+{% block title %}Источники dozorny{% endblock %}
 {% block body %}
 <main class="setup">
-  <h1>Подключение</h1>
+  <h1>Источники</h1>
   {% if origin == "empty" %}
   <p class="lead">dozorny запущен, но пока ни к чему не подключён. Хватит адреса Prometheus: сервисы, алерты и запросы к метрикам он найдёт сам. В Alertmanager ничего настраивать не надо.</p>
   {% elif locked %}
-  <p class="lead">Адреса заданы {{ "файлом конфига" if origin == "file" else "переменными окружения" }}, менять их нужно там же.
+  <p class="lead">Откуда dozorny берёт данные для разбора и отвечают ли они прямо сейчас.
     Подключены источники: <span class="code">{{ sources | join(", ") }}</span>.
-    Алерты dozorny {{ "забирает у Prometheus сам" if polling else "получает через вебхук" }}.</p>
+    Алерты dozorny {{ "забирает у Prometheus сам" if polling else "получает через вебхук" }}.
+    Адреса заданы {{ "файлом конфига" if origin == "file" else "переменными окружения" }}, менять их нужно там же.</p>
   {% else %}
-  <p class="lead">Подключены источники: <span class="code">{{ sources | join(", ") }}</span>. Адреса можно поменять, сервис перезапускать не нужно.</p>
+  <p class="lead">Откуда dozorny берёт данные для разбора и отвечают ли они прямо сейчас.
+    Подключены источники: <span class="code">{{ sources | join(", ") }}</span>. Адреса можно поменять, сервис перезапускать не нужно.</p>
   {% endif %}
 
   {% if note %}<p class="{{ 'done' if note == 'Подключено.' else 'error' }}">{{ note }}{% if note == "Подключено." %}

@@ -102,6 +102,7 @@ def _subject(labels: dict[str, str]) -> str:
     return next((labels[k] for k in SUBJECT_LABELS if labels.get(k)), "")
 
 
+JOURNAL_ROWS = 500  # столько последних изменений читается для ленты на карте и на странице сервиса
 NAME_COOKIE = "dozorny_name"
 ACK_VIA = {"telegram": "в Telegram", "web": "в интерфейсе", "api": "через API"}
 TEST_MESSAGE = "dozorny может писать сюда. Это проверочное сообщение, оно отправлено со страницы интеграций."
@@ -321,6 +322,24 @@ def _changes_before(item: dict[str, Any]) -> list[dict[str, str]]:
             name, _, text = rest.partition(": ")
             found.append({"clock": clock, "name": name if text else "", "text": text or rest})
     return found
+
+
+def _journal(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Журнал изменений для показа: свежее сверху, подряд идущие одинаковые строки свёрнуты в одну.
+
+    Сервис, который падает и поднимается по кругу, пишет «перезапущен» раз в минуту. Сотня таких строк
+    прячет всё остальное, а одна строка «перезапущен, 100 раз» говорит то же самое.
+    """
+    folded: list[dict[str, Any]] = []
+    for row in reversed(rows):
+        last = folded[-1] if folded else None
+        same = last and (last["namespace"], last["name"], last["text"]) == (row["namespace"], row["name"], row["text"])
+        if last and same:
+            last["times"] += 1
+            last["since"] = row["at"]  # идём от свежих к старым: это самое раннее из подряд идущих
+        else:
+            folded.append({**row, "times": 1, "since": row["at"]})
+    return folded
 
 
 def _place(system: Any, labels: dict[str, str], now: datetime) -> dict[str, Any] | None:
@@ -683,11 +702,29 @@ def mount_ui(app: FastAPI, deps: Deps) -> None:
         wiring.apply_integrations(deps)
         return integrations_page("Подключено, проверочное сообщение отправлено.", kind=kind)
 
+    async def alive() -> list[probe.Probe]:
+        """Отвечают ли прямо сейчас источники, с которыми сервис работает, и модель.
+
+        Без этого страница при настройке через конфиг была тупиком из одной строки, а узнать, что Loki
+        или модель отвалились, можно было только из отчёта с дырой.
+        """
+        checks, seen = [], set()
+        for collector in deps.worker.collectors:
+            check = getattr(probe, collector.name, None)
+            url = getattr(collector, "url", "")
+            if check is None or not url or (collector.name, url) in seen:
+                continue  # один и тот же адрес бывает подключён дважды, с разными запросами
+            seen.add((collector.name, url))
+            checks.append(check(url))
+        if deps.llm_base_url:
+            checks.append(probe.model(deps.llm_base_url, deps.worker.reasoner.model))
+        return list(await asyncio.gather(*checks))
+
     @app.get("/setup", include_in_schema=False)
     async def setup_form(request: Request) -> Response:
         if not signed_in(request):
             return to("/login")
-        return setup_page(addresses(), [])
+        return setup_page(addresses(), [] if deps.origin == "empty" else await alive())
 
     @app.post("/setup", include_in_schema=False)
     async def setup(request: Request) -> Response:
@@ -823,8 +860,7 @@ def mount_ui(app: FastAPI, deps: Deps) -> None:
             system=system.to_json(),
             groups=groups,
             head=graph.headline(groups),
-            # что менялось за сутки, свежее сверху
-            changes=store.changes(now - timedelta(hours=24), limit=30)[::-1],
+            changes=_journal(store.changes(now - timedelta(hours=24), limit=JOURNAL_ROWS)),
         )
 
     @app.get("/service", include_in_schema=False)
@@ -865,8 +901,6 @@ def mount_ui(app: FastAPI, deps: Deps) -> None:
                 if name in p.depends_on
             ],
             incidents=items[:20],
-            changes=[
-                r for r in store.changes(now - timedelta(days=7)) if (r["namespace"], r["name"]) == (namespace, name)
-            ][::-1],
+            changes=_journal(store.changes(now - timedelta(days=7), limit=JOURNAL_ROWS, service=(namespace, name))),
             exporter=graph.exporter_hint(component.images) if not component.metrics_jobs else "",
         )

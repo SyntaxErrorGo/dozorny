@@ -160,8 +160,14 @@ class Store(Protocol):
         """Запоминает изменение в системе: что случилось с сервисом и когда."""
         ...
 
-    def changes(self, since: datetime, until: datetime | None = None, limit: int = 200) -> list[dict[str, Any]]:
-        """Изменения за промежуток, от старых к новым."""
+    def changes(
+        self,
+        since: datetime,
+        until: datetime | None = None,
+        limit: int = 200,
+        service: tuple[str, str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Последние изменения за промежуток, от старых к новым. service: группа и имя, если нужен один сервис."""
         ...
 
     def mark_paged(self, investigation_id: int, now: datetime) -> None:

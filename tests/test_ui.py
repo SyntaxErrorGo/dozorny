@@ -278,6 +278,55 @@ def test_map_page_and_empty_states():
         assert client.get("/service", params={"ns": "shop", "name": "nope"}, follow_redirects=False).status_code == 303
 
 
+def test_journal_of_changes_is_a_window_that_scrolls_and_repeats_are_folded():
+    """Сервис работает неделями, записей сотни. Страница под них не растягивается, а сосед-шумелка никого не прячет."""
+    from datetime import timedelta
+
+    app, worker = make()
+    store, now = worker.store, worker._clock()
+    parts = [Component("shop", "orders", "Deployment", 1), Component("shop", "bot", "Deployment", 1)]
+    store.save_map(SystemMap(now, ["shop"], parts).to_json(), now)
+    store.note_change(now - timedelta(hours=5), "shop", "orders", "сменился образ: orders:1 → orders:2")
+    for minutes in range(240, 0, -1):  # бот падает и поднимается каждую минуту
+        store.note_change(now - timedelta(minutes=minutes), "shop", "bot", "перезапущен")
+    store.note_change(now - timedelta(seconds=30), "shop", "orders", "перезапущен")
+
+    # отбор по сервису идёт в самом запросе: двести строк соседа не вытесняют единственную нужную
+    mine = store.changes(now - timedelta(days=7), limit=200, service=("shop", "orders"))
+    assert [r["text"] for r in mine] == ["сменился образ: orders:1 → orders:2", "перезапущен"]
+    assert len(store.changes(now - timedelta(days=7), limit=200)) == 200
+
+    with TestClient(app) as client:
+        sign_in(client)
+        page = client.get("/map").text
+        assert 'class="journal" tabindex="0"' in page  # окно, которое листается, в том числе с клавиатуры
+        assert page.count("<li><time") == 3 and "240 раз подряд" in page  # 242 записи легли в три строки
+        assert page.index("<b>orders</b> перезапущен") < page.index("<b>bot</b> перезапущен")  # свежее сверху
+        service = client.get("/service", params={"ns": "shop", "name": "orders"}).text
+        assert "сменился образ: orders:1 → orders:2" in service and "раз подряд" not in service
+
+
+def test_unknown_and_unmonitored_services_have_their_own_marks():
+    """Раньше «остановлен» и «неизвестно» были одним серым кружком, а «без мониторинга» на схеме не было видно вовсе."""
+    app, worker = make()
+    now = worker._clock()
+    parts = [
+        Component("shop", "gateway", "Deployment", 2, depends_on=["orders"], metrics_jobs=["gateway"]),
+        Component("shop", "orders", "в логах", depends_on=[]),
+    ]
+    worker.store.save_map(SystemMap(now, ["shop"], parts).to_json(), now)
+    with TestClient(app) as client:
+        sign_in(client)
+        page = client.get("/map").text
+    gateway = page[page.index('data-name="gateway"') : page.index('data-name="orders"')]
+    orders = page[page.index('data-name="orders"') :]
+    orders = orders[: orders.index("</a>")]
+    assert 'data-state="unknown"' in orders and '<text class="ask"' in orders  # вопросительный знак вместо лампы
+    assert 'href="#mark-blind"' in orders and "data-unwatched" in orders  # зачёркнутый глаз: мониторинг не смотрит
+    assert "mark-blind" not in gateway and 'class="ask"' not in gateway  # у опрашиваемого сервиса знаков нет
+    assert '<b class="lamp state-unknown">?</b> неизвестно' in page and "без мониторинга <i>1</i>" in page
+
+
 def test_without_a_secret_the_interface_is_open():
     app, worker = make(token="")
     investigate(worker)

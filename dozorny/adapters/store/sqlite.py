@@ -366,10 +366,21 @@ class SQLiteStore:
             "INSERT INTO changes (at, namespace, name, text) VALUES (?, ?, ?, ?)", (_iso(at), namespace, name, text)
         )
 
-    def changes(self, since: datetime, until: datetime | None = None, limit: int = 200) -> list[dict[str, Any]]:
+    def changes(
+        self,
+        since: datetime,
+        until: datetime | None = None,
+        limit: int = 200,
+        service: tuple[str, str] | None = None,
+    ) -> list[dict[str, Any]]:
+        where, args = "at >= ? AND at <= ?", [_iso(since), _iso(until) if until else "9999"]
+        if service is not None:
+            # отбор в самом запросе: иначе сосед, который перезапускается каждую минуту, вытеснит из выборки всех
+            where += " AND namespace = ? AND name = ?"
+            args += list(service)
         rows = self._db.execute(
-            "SELECT at, namespace, name, text FROM changes WHERE at >= ? AND at <= ? ORDER BY at DESC, id DESC LIMIT ?",
-            (_iso(since), _iso(until) if until else "9999", limit),
+            f"SELECT at, namespace, name, text FROM changes WHERE {where} ORDER BY at DESC, id DESC LIMIT ?",
+            (*args, limit),
         )
         return [dict(r) for r in rows][::-1]
 

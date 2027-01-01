@@ -393,9 +393,11 @@ def test_service_started_with_nothing_asks_for_an_address_and_connects_without_a
 def test_addresses_given_from_outside_cannot_be_changed_on_the_screen(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
 
+    from dozorny.api import probe
     from dozorny.api.app import create_app
 
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(probe, "TRANSPORT", probe_transport())
     monkeypatch.delenv("DOZORNY_CONFIG", raising=False)
     monkeypatch.setenv("DOZORNY_TOKEN", "s3cret")
     monkeypatch.setenv("DOZORNY_PROMETHEUS_URL", "http://prom:9090")
@@ -404,6 +406,9 @@ def test_addresses_given_from_outside_cannot_be_changed_on_the_screen(tmp_path, 
     client.post("/login", content="token=s3cret", follow_redirects=False)
     page = client.get("/setup").text
     assert "переменными окружения" in page and "забирает у Prometheus сам" in page and 'action="/setup"' not in page
+    # менять нельзя, но страница не пустая: видно, отвечают ли источники и модель прямо сейчас
+    assert "<h1>Источники</h1>" in page and "<b>Prometheus</b>" in page and "<b>Модель</b>" in page
+    assert page.count("Отвечает") + page.count("Не отвечает") == 2
     assert client.post("/setup", content="prometheus=http://evil:9090", follow_redirects=False).status_code == 303
     assert deps.worker.collectors[0].url == "http://prom:9090" and not (tmp_path / "data" / "setup.json").exists()
 
