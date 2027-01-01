@@ -412,3 +412,82 @@ def test_reminder_settings_come_from_the_config_and_from_the_integrations_page(t
     monkeypatch.setenv("TELEGRAM_ESCALATION_CHAT_ID", "-300")
     (from_env,) = oncall.pagers_of(wiring.build(config.load("config.yaml")).worker.notifiers)
     assert from_env._escalation == "-300"
+
+
+# --- подключение: чат находится сам ---
+
+
+def test_telegram_tells_where_the_bot_is_so_nobody_looks_for_the_chat_number():
+    updates = [
+        {"update_id": 1, "message": {"text": "/start", "chat": {"id": 555, "first_name": "Илья", "type": "private"}}},
+        {"update_id": 2, "message": {"text": "ещё раз", "chat": {"id": 555, "first_name": "Илья"}}},
+        {"update_id": 3, "my_chat_member": {"chat": {"id": -1007, "title": "Дежурные", "type": "supergroup"}}},
+        press_update(4, "ack:7", chat_id=-42),
+        {"update_id": 5, "poll": {"id": "x"}},
+    ]
+    bot, calls = telegram({"getUpdates": (200, updates)})
+    assert asyncio.run(bot.chats()) == [("555", "Илья"), ("-1007", "Дежурные"), ("-42", "id -42")]
+    # ничего не подтверждаем: этот вопрос не должен съесть нажатия, которых ждёт сам dozorny
+    assert "offset" not in calls[0][1] and "message" in calls[0][1]["allowed_updates"]
+
+    wrong, _ = telegram({"getUpdates": (401, None)})
+    with pytest.raises(RuntimeError) as err:
+        asyncio.run(wrong.chats())
+    assert "не узнал токен" in str(err.value) and "SECRET" not in str(err.value)
+    busy, _ = telegram({"getUpdates": (409, None)})
+    with pytest.raises(RuntimeError) as err:
+        asyncio.run(busy.chats())
+    assert "Впиши номер чата сам" in str(err.value)
+
+
+def test_integrations_page_needs_only_the_token_and_finds_the_chat_itself(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("DOZORNY_TOKEN", "s3cret")
+    for name in ("TELEGRAM_TOKEN", "TELEGRAM_CHAT_ID"):
+        monkeypatch.delenv(name, raising=False)
+    (tmp_path / "config.yaml").write_text(CONFIG)
+    deps = wiring.build(config.load("config.yaml"))
+    found: list[tuple[str, str]] = []
+    asked: list[str] = []
+    sent: list[str] = []
+
+    async def chats(token):
+        asked.append(token)
+        if token == "bad":
+            raise RuntimeError("Telegram не узнал токен бота")
+        return found
+
+    async def send(self, title, text):
+        sent.append(self._chat_id)
+
+    monkeypatch.setattr(wiring, "telegram_chats", chats)
+    monkeypatch.setattr(TelegramNotifier, "send", send)
+    with TestClient(create_app(deps)) as client:
+        client.post("/login", content="token=s3cret", follow_redirects=False)
+
+        r = client.post("/integrations", content="kind=telegram&telegram_token=bad")
+        assert r.status_code == 422 and "не узнал токен" in r.text and config.saved_integrations() == {}
+
+        # боту ещё никто не писал: токен запоминаем, чтобы не вставлять его второй раз
+        r = client.post("/integrations", content=f"kind=telegram&telegram_token={TOKEN}&telegram_remind_min=1")
+        assert r.status_code == 422 and "нажми «Start»" in r.text and TOKEN not in r.text
+        assert config.saved_integrations() == {"telegram_token": TOKEN, "telegram_remind_min": "1"}
+        assert oncall.pagers_of(deps.worker.notifiers) == [] and sent == []  # без чата никуда не шлём
+
+        # написали в двух местах: выбирать за человека нельзя
+        found[:] = [("555", "Илья"), ("-1007", "Дежурные")]
+        r = client.post("/integrations", content="kind=telegram&telegram_token=&telegram_remind_min=1")
+        assert r.status_code == 422 and "555 (Илья); -1007 (Дежурные)" in r.text and sent == []
+
+        # чат один: он и подставляется, дальше обычная проверка сообщением
+        found[:] = [("555", "Илья")]
+        r = client.post("/integrations", content="kind=telegram&telegram_token=&telegram_remind_min=1")
+        assert r.status_code == 200 and "Подключено" in r.text and sent == ["555"]
+        assert asked[-1] == TOKEN  # пустое поле токена значит «тот, что уже сохранён»
+        assert config.saved_integrations()["telegram_chat_id"] == "555"
+        assert len(oncall.pagers_of(deps.worker.notifiers)) == 1 and deps.oncall.remind_after == timedelta(minutes=1)
+
+        # номер вписан руками: Telegram про чаты не спрашиваем
+        before = len(asked)
+        client.post("/integrations", content="kind=telegram&telegram_token=&telegram_chat_id=-1007")
+        assert len(asked) == before and sent[-1] == "-1007"

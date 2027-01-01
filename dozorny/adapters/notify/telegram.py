@@ -73,6 +73,34 @@ class TelegramNotifier:
                     payload["reply_markup"] = keyboard  # кнопка под последним куском: он и остаётся на экране
                 await self._call(client, "sendMessage", payload)
 
+    async def chats(self) -> list[tuple[str, str]]:
+        """Где бот есть: номер и название каждого чата, в котором ему недавно писали или куда его добавили.
+
+        Нужно при подключении: человек знает токен, а номер чата искать руками неудобно. Telegram помнит такие
+        события сутки, поэтому боту достаточно написать что-нибудь прямо перед подключением.
+        """
+        kinds = ["message", "edited_message", "channel_post", "my_chat_member", "callback_query"]
+        async with self._client() as client:
+            try:
+                updates = await self._call(client, "getUpdates", {"timeout": 0, "allowed_updates": kinds})
+            except RuntimeError as exc:
+                if "ответил 401" in str(exc) or "ответил 404" in str(exc):
+                    raise RuntimeError("Telegram не узнал токен бота: проверь, что он скопирован целиком") from None
+                if "ответил 409" in str(exc):
+                    raise RuntimeError(
+                        "обновления этого бота сейчас забирает кто-то ещё, чаты не видны. Впиши номер чата сам "
+                        "или заведи для dozorny отдельного бота"
+                    ) from None
+                raise
+        found: dict[str, str] = {}
+        for update in updates or []:
+            for kind in kinds:
+                event = update.get(kind) or {}
+                chat = (event.get("message") or {}).get("chat") if kind == "callback_query" else event.get("chat")
+                if chat and chat.get("id") is not None:
+                    found[str(chat["id"])] = str(chat.get("title") or "") or _who(chat)
+        return list(found.items())
+
     async def send(self, title: str, text: str) -> None:
         await self._say(self._chat_id, text)
 

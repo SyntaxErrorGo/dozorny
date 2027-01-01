@@ -136,6 +136,11 @@ def build_integrations(saved: dict[str, str]) -> list[Notifier]:
     return found
 
 
+async def telegram_chats(token: str) -> list[tuple[str, str]]:
+    """В каких чатах есть бот с этим токеном: номер и название. Для страницы интеграций."""
+    return await TelegramNotifier(token, "").chats()
+
+
 def apply_integrations(deps: Deps) -> None:
     """Подключает каналы из интерфейса к работающему сервису: то, что задано конфигом, плюс то, что ввели руками."""
     from_config = [n.name for n in deps.config_notifiers]

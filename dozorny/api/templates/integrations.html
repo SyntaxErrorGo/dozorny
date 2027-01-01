@@ -2,14 +2,14 @@
 {% block title %}Интеграции dozorny{% endblock %}
 {% block body %}
 {% set labels = {
-  "telegram_token": "Токен бота", "telegram_chat_id": "Номер чата",
+  "telegram_token": "Токен бота", "telegram_chat_id": "Номер чата (можно не вписывать)",
   "telegram_escalation_chat_id": "Чат старших, если дежурные не ответили (необязательно)",
   "telegram_remind_min": "Через сколько минут напомнить, если никто не взял",
   "slack_url": "Адрес вебхука", "mattermost_url": "Адрес вебхука", "webhook_url": "Адрес",
   "email_to": "Кому", "email_from": "От кого", "smtp_host": "Почтовый сервер", "smtp_port": "Порт",
   "smtp_user": "Имя для входа", "smtp_password": "Пароль", "smtp_tls": "Защита соединения"} %}
 {% set placeholders = {
-  "telegram_chat_id": "-1001234567890", "telegram_escalation_chat_id": "-1009876543210",
+  "telegram_chat_id": "пусто: найду сам. Или число, для группы с минусом", "telegram_escalation_chat_id": "-1009876543210",
   "telegram_remind_min": "10, а 0 значит не напоминать", "slack_url": "https://hooks.slack.com/services/…",
   "mattermost_url": "https://mattermost.example.com/hooks/…", "webhook_url": "https://example.com/hook",
   "email_to": "oncall@example.com", "email_from": "dozorny@example.com", "smtp_host": "smtp.example.com",

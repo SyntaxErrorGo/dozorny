@@ -109,9 +109,10 @@ TEST_MESSAGE = "dozorny может писать сюда. Это проверо�
 INTEGRATIONS = {
     "telegram": (
         "Telegram",
-        "Создай бота у @BotFather, он выдаст токен. Добавь бота в чат и впиши номер чата: "
-        "для группы он начинается с минуса. Под каждым разбором будет кнопка «Взял». Если её никто не нажал, "
-        "dozorny напомнит в тот же чат, а со второго напоминания ещё и в чат старших, если он задан. "
+        "Создай бота у @BotFather, он выдаст токен. Напиши боту что-нибудь (в личке нажми «Start», в группу "
+        "добавь его и отправь /start) и вставь сюда один токен: чат dozorny найдёт сам. "
+        "Под каждым разбором будет кнопка «Взял». Если её никто не нажал, dozorny напомнит в тот же чат, "
+        "а со второго напоминания ещё и в чат старших, если он задан. "
         "Бот нужен отдельный: если его обновления забирает другая программа, кнопка не заработает.",
     ),
     "slack": (
@@ -637,6 +638,34 @@ def mount_ui(app: FastAPI, deps: Deps) -> None:
             value = (raw.get(name) or [""])[0].strip()[:500]
             if value or name not in config.INTEGRATION_SECRETS:
                 saved[name] = value  # пустое поле секрета значит «оставить как было»
+        if kind == "telegram" and saved.get("telegram_token") and not saved.get("telegram_chat_id"):
+            # Номер чата не вписан: спрашиваем у Telegram, где этот бот есть. Искать его руками незачем.
+            try:
+                chats = await wiring.telegram_chats(saved["telegram_token"])
+            except Exception as exc:
+                reason = str(exc).splitlines()[0][:300] if str(exc) else type(exc).__name__
+                return integrations_page(f"Не получилось найти чат: {reason}", ok=False, kind=kind, status=422)
+            # Telegram токен принял, значит, он рабочий: запоминаем его, чтобы не вставлять второй раз.
+            # Без номера чата настройка неполная и никуда не шлёт.
+            config.save_integrations({**saved, "telegram_chat_id": ""})
+            if not chats:
+                return integrations_page(
+                    "Токен принят и сохранён. Бот пока ни с кем не говорил: открой его в Telegram и нажми «Start», "
+                    "а для группы добавь его туда и отправь /start. Потом нажми кнопку ещё раз, токен вставлять "
+                    "заново не надо.",
+                    ok=False,
+                    kind=kind,
+                    status=422,
+                )
+            if len(chats) > 1:
+                listed = "; ".join(f"{number} ({name})" for number, name in chats[:8])
+                return integrations_page(
+                    f"Токен принят и сохранён. Бот есть в нескольких чатах: {listed}. Впиши номер нужного.",
+                    ok=False,
+                    kind=kind,
+                    status=422,
+                )
+            saved["telegram_chat_id"] = chats[0][0]
         problem = _integration_problem(kind, saved)
         if problem:
             return integrations_page(problem, ok=False, kind=kind, status=422)
