@@ -40,10 +40,10 @@ flowchart LR
 | Default model | 3B parameters, 2.4 GB of memory. Any model behind an OpenAI-compatible API works |
 | The service itself | one container, about 50 MB of memory, SQLite in a single file |
 | Prompt size | 1,100–1,900 tokens instead of thousands of log lines |
-| Accuracy on training scenarios | 23 correct out of 30 with the 3B model. A 7B model scored 24 out of 24 on eight of them |
+| Accuracy on reproducible failures | 23 correct out of 30 with the 3B model. A 7B model scored 24 out of 24 on eight of them |
 | Tests | 250, plus strict typing and import rules on every commit |
 
-Accuracy was measured on 15 recorded failures of a training stand, most of them about one service and its database. It is not accuracy on real incidents. All numbers and caveats are in [evals/RESULTS.md](evals/RESULTS.md) (in Russian).
+Accuracy was measured on 15 reproducible failures: the fault is injected on purpose into a demo system running real Postgres, Prometheus and logs. Most scenarios are about one service and its database, so the numbers will differ on another system. All numbers and caveats are in [evals/RESULTS.md](evals/RESULTS.md) (in Russian).
 
 ## What it connects to
 
@@ -59,7 +59,7 @@ Every source is read-only. dozorny restarts nothing and changes nothing.
 
 ## Try it
 
-A stand on one machine: a toy shop with a database, Prometheus, logs, a local model and dozorny. You need Docker and about 6 GB of free memory.
+A demo stand on one machine: a shop with a database, Prometheus, logs, a local model and dozorny. You need Docker and about 6 GB of free memory.
 
 ```bash
 git clone https://github.com/SyntaxErrorGo/dozorny.git && cd dozorny
@@ -77,7 +77,9 @@ evals/scenarios/db-down/break.sh
 
 ## Status
 
-Early version. Tested on a training stand, not yet on real incidents. A small model makes mistakes: quote verification catches invented facts, but not a wrong conclusion drawn from real ones. The write-up is a hint for the engineer on call, not a decision.
+Version 0.1. dozorny works: it installs in minutes, takes alerts and sends write-ups. It is usable today and under active development. The config format and the API may change before 1.0.
+
+A small model makes mistakes: quote verification catches invented facts, but not a wrong conclusion drawn from real ones. The write-up is a hint for the engineer on call, not a decision.
 
 ## License
 

@@ -55,44 +55,59 @@
 </tr>
 </table>
 
-Точность измерена на 15 записанных поломках учебного стенда, почти все про один сервис и его базу. Это не точность на настоящих инцидентах. Все цифры, оговорки и неудачные попытки лежат в [evals/RESULTS.md](evals/RESULTS.md).
+Точность измерена на 15 воспроизводимых поломках: отказ вызывается намеренно на демо-системе с настоящими Postgres, Prometheus и логами. Почти все сценарии про один сервис и его базу, на другой системе цифры будут другими. Замеры, оговорки и неудачные попытки лежат в [evals/RESULTS.md](evals/RESULTS.md).
 
 ## Что подключается
 
 Всё подключается только на чтение: dozorny ничего не перезапускает и не меняет.
 
+**Откуда приходят алерты**
+
+| Откуда | Статус | Как |
+|---|:---:|---|
+| <img src="assets/icons/prometheus.svg" width="18" height="18" alt="">&nbsp;**Alertmanager** | ✅ | принимает алерты вебхуком, отдельным получателем |
+| **Zabbix** | ✅ | принимает проблемы через свой тип оповещения |
+| <img src="assets/icons/prometheus.svg" width="18" height="18" alt="">&nbsp;**Prometheus** | ✅ | забирает горящие алерты сам, вебхук настраивать не надо |
+| <img src="assets/icons/docker.svg" width="18" height="18" alt="">&nbsp;**Docker** | ✅ | сам замечает упавшие и зациклившиеся контейнеры |
+
 **Откуда берёт данные**
 
-| Источник | Что dozorny с ним делает | Насколько проверено |
-|---|---|---|
-| <img src="assets/icons/prometheus.svg" width="18" height="18" alt="">&nbsp;**Prometheus** | метрики, правила алертов и сами алерты. Подходит всё совместимое: VictoriaMetrics, Mimir, Thanos | проверено на стенде |
-| <img src="assets/icons/grafana.svg" width="18" height="18" alt="">&nbsp;**Loki** | логи: поток сервиса dozorny находит сам | проверено на стенде |
-| <img src="assets/icons/opensearch.svg" width="18" height="18" alt="">&nbsp;**OpenSearch** | логи, свёрнутые в шаблоны со счётчиками | проверено на стенде |
-| <img src="assets/icons/elasticsearch.svg" width="18" height="18" alt="">&nbsp;**Elasticsearch** | то же, что OpenSearch | тот же протокол |
-| <img src="assets/icons/kubernetes.svg" width="18" height="18" alt="">&nbsp;**Kubernetes** | события, состояние подов и узлов, карта сервисов | проверено в кластере kind |
-| <img src="assets/icons/docker.svg" width="18" height="18" alt="">&nbsp;**Docker** | контейнеры, их состояние и связи между ними | проверено на стенде |
-| **Zabbix** | проблемы, метрики триггера, хосты на карте | проверено на Zabbix 7.0 |
+| Источник | Статус | Что dozorny с ним делает |
+|---|:---:|---|
+| <img src="assets/icons/prometheus.svg" width="18" height="18" alt="">&nbsp;**Prometheus** | ✅ | метрики, правила алертов и сами алерты. Подходит всё совместимое: VictoriaMetrics, Mimir, Thanos |
+| <img src="assets/icons/grafana.svg" width="18" height="18" alt="">&nbsp;**Loki** | ✅ | логи: поток нужного сервиса находит сам |
+| <img src="assets/icons/opensearch.svg" width="18" height="18" alt="">&nbsp;**OpenSearch** | ✅ | логи, свёрнутые в шаблоны со счётчиками |
+| <img src="assets/icons/elasticsearch.svg" width="18" height="18" alt="">&nbsp;**Elasticsearch** | ✅ | то же, что OpenSearch: протокол один |
+| <img src="assets/icons/kubernetes.svg" width="18" height="18" alt="">&nbsp;**Kubernetes** | ✅ | события, состояние подов и узлов, карта сервисов |
+| <img src="assets/icons/docker.svg" width="18" height="18" alt="">&nbsp;**Docker** | ✅ | контейнеры, их состояние и связи между ними |
+| **Zabbix** | ✅ | проблемы, метрики триггера, хосты на карте |
 
-**Что знает о соседях сервиса**, через их стандартные сборщики метрик в Prometheus
+**Что знает о соседях сервиса.** При алерте dozorny по карте находит, от кого сервис зависит, и проверяет их тоже. Данные берутся из стандартных сборщиков метрик в Prometheus.
 
-| Система | Что dozorny с ним делает | Насколько проверено |
-|---|---|---|
-| <img src="assets/icons/postgresql.svg" width="18" height="18" alt="">&nbsp;**Postgres** | подключения, блокировки, долгие транзакции | проверено на стенде |
-| <img src="assets/icons/redis.svg" width="18" height="18" alt="">&nbsp;**Redis** | память, вытеснение ключей, отклонённые подключения | сверено с исходниками сборщика |
-| <img src="assets/icons/apachekafka.svg" width="18" height="18" alt="">&nbsp;**Kafka** | отставание потребителей, разделы без копий | сверено с исходниками сборщика |
-| <img src="assets/icons/rabbitmq.svg" width="18" height="18" alt="">&nbsp;**RabbitMQ** | очереди, неподтверждённые сообщения, тревоги по памяти и диску | сверено с исходниками сборщика |
+| Система | Статус | Что dozorny с ним делает |
+|---|:---:|---|
+| <img src="assets/icons/postgresql.svg" width="18" height="18" alt="">&nbsp;**Postgres** | ✅ | кончились подключения, заблокирована таблица, висит долгая транзакция |
+| <img src="assets/icons/redis.svg" width="18" height="18" alt="">&nbsp;**Redis** | ✅ | кончается память, вытесняются ключи, отклоняются подключения |
+| <img src="assets/icons/apachekafka.svg" width="18" height="18" alt="">&nbsp;**Kafka** | ✅ | потребители отстают, у разделов не хватает копий |
+| <img src="assets/icons/rabbitmq.svg" width="18" height="18" alt="">&nbsp;**RabbitMQ** | ✅ | очередь растёт, сообщения не подтверждаются, тревога по памяти или диску |
+| **Сайт снаружи** | ✅ | недоступен, отвечает медленно, скоро кончится сертификат |
 
-**Куда шлёт разбор и чем думает**
+**Куда шлёт разбор**
 
-| Канал | Что dozorny с ним делает | Насколько проверено |
-|---|---|---|
-| <img src="assets/icons/telegram.svg" width="18" height="18" alt="">&nbsp;**Telegram** | разбор с кнопкой «Взял», напоминания, чат старших | проверено на настоящем боте |
-| <img src="assets/icons/slack.svg" width="18" height="18" alt="">&nbsp;**Slack** | разбор во входящий вебхук канала | проверено тестами |
-| <img src="assets/icons/mattermost.svg" width="18" height="18" alt="">&nbsp;**Mattermost** | разбор во входящий вебхук канала | проверено тестами |
-| <img src="assets/icons/gmail.svg" width="18" height="18" alt="">&nbsp;**Почта** | письмо через любой SMTP-сервер | проверено тестами |
-| <img src="assets/icons/ollama.svg" width="18" height="18" alt="">&nbsp;**Ollama** | локальная модель. Либо любая модель по ключу с OpenAI-совместимым API | проверено на стенде |
+| Канал | Статус | Что dozorny с ним делает |
+|---|:---:|---|
+| <img src="assets/icons/telegram.svg" width="18" height="18" alt="">&nbsp;**Telegram** | ✅ | разбор с кнопкой «Взял», напоминания, чат старших |
+| <img src="assets/icons/slack.svg" width="18" height="18" alt="">&nbsp;**Slack** | ✅ | разбор во входящий вебхук канала |
+| <img src="assets/icons/mattermost.svg" width="18" height="18" alt="">&nbsp;**Mattermost** | ✅ | разбор во входящий вебхук канала |
+| <img src="assets/icons/gmail.svg" width="18" height="18" alt="">&nbsp;**Почта** | ✅ | письмо через любой SMTP-сервер |
+| **Свой вебхук** | ✅ | JSON с заголовком и текстом разбора, для своих систем |
 
-Алерты приходят вебхуком из Alertmanager и из Zabbix. Без вебхука dozorny забирает их у Prometheus сам и сам замечает упавшие контейнеры Docker.
+**Чем думает**
+
+| Модель | Статус | Что dozorny с ним делает |
+|---|:---:|---|
+| <img src="assets/icons/ollama.svg" width="18" height="18" alt="">&nbsp;**Ollama** | ✅ | локальная модель, по умолчанию `qwen2.5:3b`. Данные не покидают машину |
+| **OpenAI-совместимый API** | ✅ | любая модель по ключу: подключается тремя переменными окружения |
 
 ## Как это выглядит
 
@@ -109,7 +124,7 @@
 
 ## Попробовать
 
-Стенд на одной машине: учебный магазин с базой, Prometheus, логи, локальная модель и сам dozorny. Нужен Docker и около 6 ГБ свободной памяти.
+Демо-стенд на одной машине: магазин с базой, Prometheus, логи, локальная модель и сам dozorny. Нужен Docker и около 6 ГБ свободной памяти.
 
 ```bash
 git clone https://github.com/SyntaxErrorGo/dozorny.git && cd dozorny
@@ -142,9 +157,23 @@ evals/scenarios/db-down/break.sh
 
 ## Статус
 
-Ранняя версия. Проверена на учебном стенде, на настоящих инцидентах ещё не работала. Маленькая модель ошибается: проверка цитат ловит выдуманные факты, но не ловит неверный вывод из настоящих. Разбор это подсказка дежурному, а не решение.
+Версия 0.1. dozorny работает: ставится за несколько минут, принимает алерты и присылает разборы. Им уже можно пользоваться, проект активно развивается.
 
-Дальше: улики и хронология событий от кода, ответ без модели, один инцидент вместо потока повторов, алерты из Grafana и PagerDuty, исправления через запрос в Git.
+Что стоит знать заранее:
+
+- До версии 1.0 формат конфига и API могут меняться. Все изменения описаны в [CHANGELOG.md](CHANGELOG.md).
+- Маленькая модель ошибается. Проверка цитат ловит выдуманные факты, но не ловит неверный вывод из настоящих. Разбор это подсказка дежурному, а не решение.
+- Prometheus, Loki, OpenSearch, Zabbix, Kubernetes, Docker, Postgres и Telegram обкатаны вживую. Redis, Kafka, RabbitMQ, Slack, Mattermost и почта пока покрыты автотестами.
+
+Поставил у себя, и что-то пошло не так или, наоборот, помогло: напиши в [Issues](https://github.com/SyntaxErrorGo/dozorny/issues).
+
+## Что дальше
+
+- Улики и хронология событий от кода: что сломалось первым и что было после.
+- Ответ без модели: главную улику dozorny называет сам, даже когда модель молчит.
+- Один инцидент вместо потока повторов от сервиса, который падает по кругу.
+- Алерты из Grafana Alerting и PagerDuty, ранбуки из папки, трейсы.
+- Исправления через запрос в Git.
 
 ## Лицензия
 
